@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
 """
-Minimal DPLL with DRAT proof logging.
+DPLL logger: failed paths.
 
-Every time a branch is found UNSAT, the solver logs the negation of the
-branching literals on the current path. For example, with v1=1, v2=0, v3=1:
+Plain recursive DPLL with unit propagation. Every time a branch is found UNSAT,
+the solver logs the negation of the decision literals on the current path.
+For example, with decisions v1=1, v2=0, v3=1 it logs
 
     -1 2 -3 0
 
-Each logged clause is RUP (reverse unit propagation), so it is also valid DRAT:
-  * At a conflict leaf: setting the path literals and unit propagating over the
-    original clauses reproduces the conflict.
-  * At an inner node: both children (path + x and path + -x) were already
-    logged, so under the path literals those two clauses force x and -x.
-The root of the search logs the empty clause "0", which completes the proof.
+Each logged clause is RUP, so the proof is valid DRAT:
+  * conflict leaf: setting the path literals and unit propagating over the
+    original clauses reproduces the conflict;
+  * inner node: both children (path + x and path + -x) were logged before it,
+    so under the path literals those two clauses force x and -x.
+The root logs the empty clause "0", which completes the proof.
 
-Usage:
-    python dpll.py [PROOF_DIR]
-Solves every tests/*.cnf and writes each proof to PROOF_DIR/<name>.drat
-(PROOF_DIR defaults to proofs/raw_proofs/ next to this script).
-run_proofs.sh runs this and then checks every proof with drat-trim.
+Command line (the interface every logger implements, see benchmark/README):
+
+    python dpll.py FORMULA.cnf [PROOF.drat]
+
+    stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
+             v <model> 0                      (SAT only)
+             c solve-time <seconds>           (solving time, excluding startup)
+    exit     10 = SAT, 20 = UNSAT
+    PROOF    DRAT proof; written for SAT formulas too (the failed branches),
+             so it also measures search effort. Omit it to skip logging.
 """
 
+import os
 import sys
-from pathlib import Path
+import time
 
-HERE = Path(__file__).resolve().parent
-TESTS_DIR = HERE / "tests"
-DEFAULT_PROOFS_DIR = HERE / "proofs" / "raw_proofs"
+sys.setrecursionlimit(100000)
+
 
 def parse_dimacs(path):
     clauses, current = [], []
@@ -46,6 +52,7 @@ def parse_dimacs(path):
         clauses.append(current)
     return clauses
 
+
 def unit_propagate(clauses, assignment):
     """Extend `assignment` (a set of true literals) by unit propagation.
     Returns the extended set, or None on conflict."""
@@ -58,7 +65,7 @@ def unit_propagate(clauses, assignment):
                 continue  # clause satisfied
             unassigned = [lit for lit in clause if -lit not in assignment]
             if not unassigned:
-                return None  # empty clause
+                return None  # all literals false: conflict
             if len(unassigned) == 1:
                 assignment.add(unassigned[0])
                 changed = True
@@ -66,6 +73,7 @@ def unit_propagate(clauses, assignment):
 
 
 def solve(clauses, proof):
+    """Return a satisfying set of literals, or None if UNSAT (proof logged)."""
     variables = sorted({abs(lit) for c in clauses for lit in c})
 
     def log(path):
@@ -90,24 +98,27 @@ def solve(clauses, proof):
 
     return dpll([])
 
+
 def main():
-    proofs_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PROOFS_DIR
-    proofs_dir.mkdir(parents=True, exist_ok=True)
-    tests = sorted(TESTS_DIR.glob("*.cnf"))
-    if not tests:
-        print(f"no .cnf files found in {TESTS_DIR}")
+    if len(sys.argv) not in (2, 3):
+        print("usage: python dpll.py FORMULA.cnf [PROOF.drat]", file=sys.stderr)
         sys.exit(1)
-    for cnf in tests:
-        clauses = parse_dimacs(cnf)
-        proof_path = proofs_dir / (cnf.stem + ".drat")
-        with open(proof_path, "w") as proof:
-            model = solve(clauses, proof)
-        if model is None:
-            print(f"{cnf.name}: UNSAT  -> {proof_path.relative_to(HERE)}")
-        else:
-            proof_path.unlink()  # no refutation for a satisfiable formula
-            lits = " ".join(str(l) for l in sorted(model, key=abs))
-            print(f"{cnf.name}: SAT    model: {lits}")
+    clauses = parse_dimacs(sys.argv[1])
+    proof_path = sys.argv[2] if len(sys.argv) == 3 else os.devnull
+
+    start = time.perf_counter()
+    with open(proof_path, "w") as proof:
+        model = solve(clauses, proof)
+    elapsed = time.perf_counter() - start
+
+    if model is None:
+        print("s UNSATISFIABLE")
+    else:
+        print("s SATISFIABLE")
+        print("v " + " ".join(str(l) for l in sorted(model, key=abs)) + " 0")
+    print(f"c solve-time {elapsed:.6f}")
+    sys.exit(20 if model is None else 10)
+
 
 if __name__ == "__main__":
     main()
