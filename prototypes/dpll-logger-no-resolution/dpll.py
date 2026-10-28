@@ -15,10 +15,10 @@ Each logged clause is RUP (reverse unit propagation), so it is also valid DRAT:
 The root of the search logs the empty clause "0", which completes the proof.
 
 Usage:
-    python dpll_drat.py
-Solves every tests/*.cnf and writes each proof to proofs/<name>.drat.
-To verify one:
-    drat-trim tests/php_4_3.cnf proofs/php_4_3.drat
+    python dpll.py [PROOF_DIR]
+Solves every tests/*.cnf and writes each proof to PROOF_DIR/<name>.drat
+(PROOF_DIR defaults to proofs/raw_proofs/ next to this script).
+run_proofs.sh runs this and then checks every proof with drat-trim.
 """
 
 import sys
@@ -26,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TESTS_DIR = HERE / "tests"
-PROOFS_DIR = HERE / "proofs"
+DEFAULT_PROOFS_DIR = HERE / "proofs" / "raw_proofs"
 
 def parse_dimacs(path):
     clauses, current = [], []
@@ -45,7 +45,6 @@ def parse_dimacs(path):
     if current:
         clauses.append(current)
     return clauses
-
 
 def unit_propagate(clauses, assignment):
     """Extend `assignment` (a set of true literals) by unit propagation.
@@ -91,16 +90,16 @@ def solve(clauses, proof):
 
     return dpll([])
 
-
 def main():
-    PROOFS_DIR.mkdir(exist_ok=True)
+    proofs_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_PROOFS_DIR
+    proofs_dir.mkdir(parents=True, exist_ok=True)
     tests = sorted(TESTS_DIR.glob("*.cnf"))
     if not tests:
         print(f"no .cnf files found in {TESTS_DIR}")
         sys.exit(1)
     for cnf in tests:
         clauses = parse_dimacs(cnf)
-        proof_path = PROOFS_DIR / (cnf.stem + ".drat")
+        proof_path = proofs_dir / (cnf.stem + ".drat")
         with open(proof_path, "w") as proof:
             model = solve(clauses, proof)
         if model is None:
@@ -109,7 +108,6 @@ def main():
             proof_path.unlink()  # no refutation for a satisfiable formula
             lits = " ".join(str(l) for l in sorted(model, key=abs))
             print(f"{cnf.name}: SAT    model: {lits}")
-
 
 if __name__ == "__main__":
     main()
