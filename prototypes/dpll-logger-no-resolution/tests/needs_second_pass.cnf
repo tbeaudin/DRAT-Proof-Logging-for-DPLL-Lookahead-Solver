@@ -1,0 +1,7 @@
+c clause order forces several propagation passes (UNSAT)
+p cnf 6 5
+-2 6 0
+-6 -3 0
+2 -3 0
+3 1 0
+3 -1 0
