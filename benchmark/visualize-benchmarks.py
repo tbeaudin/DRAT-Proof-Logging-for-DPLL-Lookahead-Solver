@@ -326,18 +326,23 @@ def write_csv(path, rows):
         w.writerows(rows)
 
 
+def _fmt_ratio(x):
+    """1.23x, 0.05x, 0.0012x: three significant digits, never rounded to 0.00x."""
+    return "-" if x is None else f"{x:.3g}x"
+
+
 def print_overall(table, baseline):
-    print(f"{'logger':<24} {'solved':>7} {'UNSAT':>6} {'T/O':>5} {'ERR':>4} "
+    w = max([len("logger")] + [len(t["solver"]) for t in table])
+    print(f"{'logger':<{w}}  {'solved':>7} {'UNSAT':>6} {'T/O':>5} {'ERR':>4} "
           f"{'time s':>8} {'verified':>9}  {'proof vs base':>13} {'core vs base':>12}")
     for t in table:
         ver = f"{t['verified']}/{t['checked']}" if t["checked"] else "-"
-        rel = "baseline" if t["solver"] == baseline else (
-            "-" if t["rel_proof_lemmas"] is None else f"{t['rel_proof_lemmas']:.2f}x")
-        core = "baseline" if t["solver"] == baseline else (
-            "-" if t["rel_core_lemmas"] is None else f"{t['rel_core_lemmas']:.2f}x")
-        print(f"{t['solver']:<24} {t['solved']:>4}/{t['runs']:<3}{t['unsat']:>5} "
-              f"{t['timeout']:>5} {t['error']:>4} {t['total_time_s']:>8.2f} {ver:>9}  "
-              f"{rel:>13} {core:>12}")
+        base = t["solver"] == baseline
+        rel = "baseline" if base else _fmt_ratio(t["rel_proof_lemmas"])
+        core = "baseline" if base else _fmt_ratio(t["rel_core_lemmas"])
+        solved = f"{t['solved']}/{t['runs']}"
+        print(f"{t['solver']:<{w}}  {solved:>7} {t['unsat']:>6} {t['timeout']:>5} {t['error']:>4} "
+              f"{t['total_time_s']:>8.2f} {ver:>9}  {rel:>13} {core:>12}")
 
 
 # --------------------------------------------------------------------------
