@@ -26,6 +26,7 @@ PLOTS (one panel per n, one line per logger, same color per logger everywhere)
     search_effort      median lemmas logged, SAT and UNSAT (failed search nodes)
     proof_lemmas       median raw proof length
     proof_literals     median raw proof size in literals
+    skipped_resolution median share of inner nodes that reused a child's proof node
     core_lemmas        median trimmed proof length (drat-trim core)    --verify
     kept_share         share of each raw proof drat-trim kept          --verify
     relative_*         geometric mean ratio to the baseline            2+ loggers
@@ -82,7 +83,7 @@ def load_run(run_dir):
         rows = list(csv.DictReader(f))
     for r in rows:
         for key in ("k", "n", "m", "ratio", "distance", "step", "seed", "time_s", "wall_s",
-                    "logged_lemmas", "proof_lemmas", "proof_literals"):
+                    "logged_lemmas", "proof_lemmas", "proof_literals", "skipped_resolution_rate"):
             r[key] = _num(r.get(key))
     info_path = run_dir / "run.json"
     info = json.loads(info_path.read_text()) if info_path.exists() else {}
@@ -209,6 +210,7 @@ METRICS = {  # summary column -> row field it is the median of
     "median_logged_lemmas": "logged_lemmas",
     "median_proof_lemmas": "proof_lemmas",
     "median_proof_literals": "proof_literals",
+    "median_skipped_resolution_rate": "skipped_resolution_rate",
     "median_core_lemmas": "drat_core_lemmas",
     "median_kept_frac": "drat_kept_frac",
     "median_check_s": "drat_check_s",
@@ -230,7 +232,8 @@ def summarize(rows):
              "unsat": len(unsat), "timeout": sum(r["status"] == "TIMEOUT" for r in rs),
              "error": sum(r["status"] == "ERROR" for r in rs)}
         for col, field in METRICS.items():
-            pool = finished if field in ("time_s", "logged_lemmas") else unsat
+            pool = finished if field in ("time_s", "logged_lemmas", "skipped_resolution_rate") \
+                else unsat
             s[col] = _median([r.get(field) for r in pool])
         s["verified"] = sum(bool(r.get("drat_verified")) for r in checked) if checked else None
         s["checked"] = len(checked) if checked else None
@@ -475,6 +478,8 @@ def plot_all(rows, summary, comparison, phase, solvers, baseline, run_dir, thres
         ("proof_lemmas", "Median raw proof length (UNSAT)", "lemmas", "median_proof_lemmas", True),
         ("proof_literals", "Median raw proof size (UNSAT)", "literals",
          "median_proof_literals", True),
+        ("skipped_resolution", "Median share of inner nodes that reused a child's proof node "
+         "(SAT and UNSAT)", "skipped / calls", "median_skipped_resolution_rate", False),
     ]
     if has_drat:
         metrics += [
@@ -498,7 +503,7 @@ def plot_all(rows, summary, comparison, phase, solvers, baseline, run_dir, thres
             _style(ax, f"n = {n}", ylabel + (" (log)" if log else "") if j == 0 else None,
                    threshold, log, threshold_label=(j == 0))
             metric_panel(ax, n, key, log)
-            if key == "median_kept_frac":
+            if key in ("median_kept_frac", "median_skipped_resolution_rate"):
                 ax.set_ylim(-0.03, 1.03)
         if len(solvers) > 1:
             _legend(fig, solvers, colors)

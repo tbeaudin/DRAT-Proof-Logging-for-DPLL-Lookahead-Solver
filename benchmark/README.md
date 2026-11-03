@@ -36,6 +36,7 @@ and must print, in SAT competition format:
 | `s UNSATISFIABLE` | UNSAT; `PROOF.drat` holds a DRAT refutation ending in the empty clause |
 | `s SATISFIABLE` and `v ... 0` lines | SAT; the model is checked against the formula |
 | `c solve-time <seconds>` | optional; solving time excluding startup (otherwise wall time is used) |
+| `c skipped-resolution-rate <fraction>` | optional; share of inner search nodes whose refutation reused a child's instead of creating a new proof node (always 0 for failed paths) |
 
 Exit codes 10 (SAT) and 20 (UNSAT) are conventional but not required. A proof
 written for a SAT formula is counted (as search effort) and then deleted.

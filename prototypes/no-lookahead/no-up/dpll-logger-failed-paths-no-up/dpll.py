@@ -28,6 +28,7 @@ Command line (the interface every logger implements, see benchmark/README):
     stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
              v <model> 0                      (SAT only)
              c solve-time <seconds>           (solving time, excluding startup)
+             c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
     exit     10 = SAT, 20 = UNSAT
     PROOF    DRAT proof; written for SAT formulas too (the failed branches),
              so it also measures search effort. Omit it to skip logging.
@@ -62,6 +63,10 @@ class FailedPaths:
         # The logged clauses are the proof; for SAT formulas they are the failed branches.
         for lemma in self.lemmas:
             proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
+
+    def skipped_resolution_rate(self):
+        # Every inner node logs a new lemma: nothing is ever skipped.
+        return 0.0
 
 
 if __name__ == "__main__":

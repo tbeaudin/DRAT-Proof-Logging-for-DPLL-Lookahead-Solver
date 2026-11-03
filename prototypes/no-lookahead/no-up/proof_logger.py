@@ -28,3 +28,7 @@ class ProofLogger(Protocol):
     def export_proof(self, refutation: Optional[Any], proof: TextIO) -> None:
         """Write a DRAT proof to `proof` from what was logged during the search.
         `refutation` is the one returned for the root, or None if SAT."""
+
+    def skipped_resolution_rate(self):
+        """The fraction of `conflict_inductive_case` calls so far that reused a
+        child's refutation instead of creating a new one (0 if there were none)."""

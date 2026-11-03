@@ -17,6 +17,7 @@ contains either dpll.py (run with python3) or an executable named `solve`:
     <entry> FORMULA.cnf PROOF.drat
     stdout: "s SATISFIABLE" + "v ... 0" lines, or "s UNSATISFIABLE"
             optional "c solve-time <seconds>" (otherwise wall time is used)
+            optional "c skipped-resolution-rate <fraction>"
 
 Choosing loggers (--solver, repeatable; default: every logger found):
     --solver dpll-logger-failed-paths-up           by folder name
@@ -61,7 +62,7 @@ THRESHOLDS = {2: 1.0, 3: 4.267, 4: 9.931, 5: 21.117, 6: 43.37, 7: 87.79}
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",
     "solver", "status", "time_s", "wall_s",
-    "logged_lemmas", "proof_lemmas", "proof_literals", "note",
+    "logged_lemmas", "proof_lemmas", "proof_literals", "skipped_resolution_rate", "note",
 ]
 
 
@@ -176,6 +177,7 @@ def ratio_schedule(threshold, side, steps, start_factor, sat_start, stop_factor)
 # --------------------------------------------------------------------------
 
 _TIME_RE = re.compile(r"^c solve-time\s+([0-9.eE+-]+)", re.M)
+_SKIPPED_RE = re.compile(r"^c skipped-resolution-rate\s+([0-9.eE+-]+)", re.M)
 
 
 def proof_size(path):
@@ -215,6 +217,9 @@ def run_logger(command, cnf_path, proof_path, timeout, clauses):
     mt = _TIME_RE.search(out)
     secs = float(mt.group(1)) if mt else wall
     row = {"time_s": round(secs, 6), "wall_s": round(wall, 6)}
+    ms = _SKIPPED_RE.search(out)
+    if ms:
+        row["skipped_resolution_rate"] = float(ms.group(1))
 
     logged = proof_size(proof_path) if proof_path.exists() else (None, None)
     row["logged_lemmas"] = logged[0]
@@ -366,7 +371,7 @@ def main():
                    help="logger folder, path or name (repeatable; default: all found)")
     p.add_argument("--list", action="store_true", help="list the loggers found and exit")
     p.add_argument("-k", type=int, default=3, help="literals per clause")
-    p.add_argument("-n", type=int, nargs="+", default=[40, 60, 80, 100],
+    p.add_argument("-n", type=int, nargs="+", default=[10],
                    help="numbers of variables to sweep")
     p.add_argument("--per-ratio", type=int, default=10, help="formulas generated at each ratio")
     p.add_argument("--steps", type=int, default=10,

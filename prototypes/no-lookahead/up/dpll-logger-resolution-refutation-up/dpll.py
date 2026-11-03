@@ -24,6 +24,7 @@ Command line (the interface every logger implements, see benchmark/README):
     stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
              v <model> 0                      (SAT only)
              c solve-time <seconds>           (solving time, excluding startup)
+             c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
     exit     10 = SAT, 20 = UNSAT
     PROOF    DRAT proof; written for SAT formulas too (the failed branches),
              so it also measures search effort. Omit it to skip logging.
@@ -66,6 +67,10 @@ class ResolutionRefutation:
     empty clause. C mentions only decision literals, so the branching logic is unchanged.
     """
 
+    def __init__(self):
+        self.inductive_calls = 0  # calls to conflict_inductive_case
+        self.skipped = 0          # of those, how many reused a child's node
+
     def conflict_base_case(self, tau, clause, trail, reason):
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not tau:
@@ -73,12 +78,15 @@ class ResolutionRefutation:
         return analyze(clause, trail, reason)
 
     def conflict_inductive_case(self, tau, p, node_pos, node_neg):
+        self.inductive_calls += 1
         # If the sub-proof doesn't use ~p, it's valid for tau alone
         if -p not in node_pos.clause:
+            self.skipped += 1
             return node_pos
 
         # If the sub-proof doesn't use p, it's valid for tau alone
         if p not in node_neg.clause:
+            self.skipped += 1
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
@@ -107,6 +115,9 @@ class ResolutionRefutation:
             # Format clause as space-separated literals terminated by 0
             clause_str = " ".join(str(lit) for lit in node.clause) + " 0\n"
             proof_file.write(clause_str)
+
+    def skipped_resolution_rate(self):
+        return self.skipped / self.inductive_calls if self.inductive_calls else 0.0
 
 
 def linearize_resolution_proof_tree(root_node):

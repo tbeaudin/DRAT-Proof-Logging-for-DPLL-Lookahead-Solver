@@ -7,6 +7,7 @@ up/dpll_skeleton.py and no-up/dpll_skeleton.py:
     stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
              v <model> 0                      (SAT only)
              c solve-time <seconds>           (solving time, excluding startup)
+             c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
     exit     10 = SAT, 20 = UNSAT
 """
 
@@ -49,9 +50,10 @@ def main(dpll, make_logger):
     clauses = parse_dimacs(sys.argv[1])
     proof_path = sys.argv[2] if len(sys.argv) == 3 else os.devnull
 
+    logger = make_logger()
     start = time.perf_counter()
     with open(proof_path, "w") as proof:
-        model = solve(dpll, clauses, proof, make_logger())
+        model = solve(dpll, clauses, proof, logger)
     elapsed = time.perf_counter() - start
 
     if model is None:
@@ -60,4 +62,5 @@ def main(dpll, make_logger):
         print("s SATISFIABLE")
         print("v " + " ".join(str(l) for l in sorted(model, key=abs)) + " 0")
     print(f"c solve-time {elapsed:.6f}")
+    print(f"c skipped-resolution-rate {logger.skipped_resolution_rate():.6f}")
     sys.exit(20 if model is None else 10)
