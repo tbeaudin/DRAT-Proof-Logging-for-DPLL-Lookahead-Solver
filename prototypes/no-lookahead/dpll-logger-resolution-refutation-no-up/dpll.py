@@ -29,6 +29,8 @@ import os
 import sys
 import time
 
+sys.setrecursionlimit(100000)
+
 def parse_dimacs(path):
     clauses, current = [], []
     with open(path) as f:
