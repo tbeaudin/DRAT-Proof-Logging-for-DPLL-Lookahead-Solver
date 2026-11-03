@@ -19,9 +19,9 @@ contains either dpll.py (run with python3) or an executable named `solve`:
             optional "c solve-time <seconds>" (otherwise wall time is used)
 
 Choosing loggers (--solver, repeatable; default: every logger found):
-    --solver dpll-logger-failed-paths              by folder name
-    --solver prototypes/no-lookahead/my-logger     by path
-    --solver fp=prototypes/no-lookahead/...        with a custom label
+    --solver dpll-logger-failed-paths-up           by folder name
+    --solver prototypes/no-lookahead/up/my-logger  by path
+    --solver fp=prototypes/no-lookahead/up/...     with a custom label
 
 Output, by default in <common parent of the loggers>/benchmarks/<run>/
 (e.g. prototypes/no-lookahead/benchmarks/ for no-lookahead loggers):
@@ -80,10 +80,12 @@ def entry_point(folder):
 
 
 def discover_loggers():
-    """Every folder under prototypes/ (up to two levels down) with an entry point."""
+    """Every folder under prototypes/ (up to three levels down) with an entry point."""
     found = []
-    for d in sorted(PROTOTYPES.glob("*/*")) + sorted(PROTOTYPES.glob("*")):
-        if d.is_dir() and d.name != "benchmarks" and entry_point(d):
+    for d in (sorted(PROTOTYPES.glob("*/*/*")) + sorted(PROTOTYPES.glob("*/*"))
+              + sorted(PROTOTYPES.glob("*"))):
+        if (d.is_dir() and "benchmarks" not in d.relative_to(PROTOTYPES).parts
+                and entry_point(d)):
             found.append(d.resolve())
     return list(dict.fromkeys(found))
 

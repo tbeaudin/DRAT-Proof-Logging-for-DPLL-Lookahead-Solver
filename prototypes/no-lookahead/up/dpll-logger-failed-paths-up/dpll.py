@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""
+DPLL solver: failed paths.
+
+Every time a branch is found UNSAT,
+the solver logs the negation of the decision literals on the current path.
+For example, with decisions v1=1, v2=0, v3=1 it logs
+
+    -1 2 -3 0
+
+Each logged clause is RUP, so the proof is valid DRAT:
+  * conflict leaf: setting the path literals and unit propagating over the
+    original clauses reproduces the conflict;
+  * inner node: both children (path + x and path + -x) were logged before it,
+    so under the path literals those two clauses force x and -x.
+The root logs the empty clause "0", which completes the proof.
+
+The search itself is the shared skeleton in ../dpll_skeleton.py; this file only
+implements the ProofLogger interface (../proof_logger.py): what is logged at
+a conflict leaf and at an inner node, and how it is written out.
+
+Command line (the interface every logger implements, see benchmark/README):
+
+    python dpll.py FORMULA.cnf [PROOF.drat]
+
+    stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
+             v <model> 0                      (SAT only)
+             c solve-time <seconds>           (solving time, excluding startup)
+    exit     10 = SAT, 20 = UNSAT
+    PROOF    DRAT proof; written for SAT formulas too (the failed branches),
+             so it also measures search effort. Omit it to skip logging.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from dpll_skeleton import main
+
+
+class FailedPaths:
+    """A ProofLogger (see ../proof_logger.py) that logs every failed path."""
+
+    def __init__(self):
+        self.lemmas = []  # the logged clauses, in the order they were derived
+
+    def log(self, path):
+        # Negation of the branching literals on this path.
+        lemma = [-lit for lit in path]
+        self.lemmas.append(lemma)
+        return lemma
+
+    def conflict_base_case(self, path, clause, trail, reason):
+        return self.log(path)
+
+    def conflict_inductive_case(self, path, lit, ref_pos, ref_neg):
+        return self.log(path)
+
+    def export_proof(self, refutation, proof):
+        # The logged clauses are the proof; for SAT formulas they are the failed branches.
+        for lemma in self.lemmas:
+            proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
+
+
+if __name__ == "__main__":
+    main(FailedPaths)

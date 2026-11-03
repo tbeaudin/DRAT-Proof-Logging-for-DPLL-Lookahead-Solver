@@ -16,13 +16,13 @@ benchmark/run-benchmarks.sh --solver failed-paths --solver first-uip -n 40 60 80
 | `visualize-benchmarks.py` | proof statistics, drat-trim verification, paired comparisons, plots |
 | `run-benchmarks.sh` | runs both, then saves logs, `run_info.txt` and a `.tar.gz` |
 
-Runs go to `<common parent of the loggers>/benchmarks/<run>/`, so comparing
-no-lookahead loggers writes to `prototypes/no-lookahead/benchmarks/`. Use
+Runs go to `<common parent of the loggers>/benchmarks/<run>/`. Use
 `--out` to choose another location.
 
 ## The logger interface
 
-A logger is a folder under `prototypes/<family>/` containing **either**
+A logger is a folder under `prototypes/<family>/` (or one level deeper, e.g.
+`prototypes/no-lookahead/up/`) containing **either**
 `dpll.py` (run with `python3`) **or** an executable named `solve`. It is called as
 
 ```

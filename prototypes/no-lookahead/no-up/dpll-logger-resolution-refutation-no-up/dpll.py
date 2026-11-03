@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+DPLL solver: resolution refutation
+
+Given a formula G and a non-failing partial assignment tau, the solver either extends tau to a satisfying assignment for G or
+produces a resolution proof of a clause C from G such that C | tau is the empty clause. At the top level, tau is empty, so
+a resolution proof of the empty clause is produced from G if G is UNSAT.
+
+Each logged clause is RUP, so it is also valid DRAT: the logged clauses are precisely the resolvents from the resolution
+proof of Bottom from the original formula G. So:
+  * Leaf resolvent case: if the resolvent C is produced by resolving D and E on variable p, where D and E are clauses in G, then negating C falsifies
+    either D or E. So, C is RUP.
+  * Node resolvent case: if the resolvent C is produced by resolving D and E on variable p, where D and E are RUP, then negating C again
+    falsifies either D or E. So, C is RUP.
+
+The search itself is the shared skeleton in ../dpll_skeleton.py; this file only implements the ProofLogger interface
+(../proof_logger.py): how the proof tree is built at a falsified clause and at a branch where both sides fail, and how the
+tree is written out as DRAT.
+
+Command line (the interface every logger implements, see benchmark/README):
+
+    python dpll.py FORMULA.cnf [PROOF.drat]
+
+    stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
+             v <model> 0                      (SAT only)
+             c solve-time <seconds>           (solving time, excluding startup)
+    exit     10 = SAT, 20 = UNSAT
+    PROOF    DRAT proof; written for SAT formulas too (the failed branches),
+             so it also measures search effort. Omit it to skip logging.
+"""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from dpll_skeleton import main
+
+
+class ProofNode:
+    """Represents a node in the resolution proof tree."""
+    def __init__(self, clause, parent1=None, parent2=None, pivot=None):
+        self.clause = tuple(sorted(set(clause)))
+        self.parent1 = parent1
+        self.parent2 = parent2
+        self.pivot = pivot
+
+
+class ResolutionRefutation:
+    """
+    A ProofLogger (see ../proof_logger.py) that builds a resolution proof tree.
+    The refutation of a branch tau is a ProofNode whose clause C is derived from G by resolution, with C | tau the
+    empty clause.
+    """
+
+    def conflict_base_case(self, tau, clause):
+        # Base Case: Falsified clause in G forms a leaf node
+        return ProofNode(clause=clause)
+
+    def conflict_inductive_case(self, tau, p, node_pos, node_neg):
+        # node_pos.clause | tau can only be either empty or ~p
+        # If the sub-proof doesn't use ~p, it's valid for tau alone
+        if -p not in node_pos.clause:
+            return node_pos
+
+        # node_neg.clause | tau can only be either empty or p
+        # If the sub-proof doesn't use p, it's valid for tau alone
+        if p not in node_neg.clause:
+            return node_neg
+
+        # Derive resolvent clause: (C_pos \ {-p}) U (C_neg \ {p})
+        c_pos = set(node_pos.clause) - {-p}
+        c_neg = set(node_neg.clause) - {p}
+        resolvent = sorted(c_pos | c_neg)
+
+        # Merge proof trees on pivot p
+        return ProofNode(
+            clause=resolvent,
+            parent1=node_pos,
+            parent2=node_neg,
+            pivot=p
+        )
+
+    def export_proof(self, proof_root, proof_file):
+        """
+        Traverses the proof resolution proof tree and writes the derived resolution steps
+        to a DRAT proof file format.
+        """
+        if proof_root is None:  # SAT: no refutation to write
+            return
+
+        # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
+        if proof_root.parent1 is None and proof_root.parent2 is None:
+            proof_file.write("0\n")
+            return
+
+        nodes = linearize_resolution_proof_tree(proof_root)
+
+        for node in nodes:
+            # Input leaves are already in the CNF formula; DRAT only records derived steps
+            if node.parent1 is None and node.parent2 is None:
+                continue
+
+            # Format clause as space-separated literals terminated by 0
+            clause_str = " ".join(str(lit) for lit in node.clause) + " 0\n"
+            proof_file.write(clause_str)
+
+
+def linearize_resolution_proof_tree(root_node):
+    """Topologically sorts the resolution proof tree using post-order DFS traversal."""
+    order = []
+
+    def dfs(node):
+        if node is None:
+            return
+        dfs(node.parent1)
+        dfs(node.parent2)
+        order.append(node)
+
+    dfs(root_node)
+    return order
+
+
+if __name__ == "__main__":
+    main(ResolutionRefutation)
