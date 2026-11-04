@@ -71,13 +71,13 @@ class ResolutionRefutation:
         self.inductive_calls = 0  # calls to conflict_inductive_case
         self.skipped = 0          # of those, how many reused a child's node
 
-    def conflict_base_case(self, tau, clause, trail, reason):
+    def conflict_base_case(self, path, clause, trail, reason):
         # No decisions involved: the conflict clause itself is the proof leaf
-        if all(reason[l] is None for l in trail) and not tau:
+        if all(reason[l] is None for l in trail) and not path:
             return ProofNode(clause=clause)
         return analyze(clause, trail, reason)
 
-    def conflict_inductive_case(self, tau, p, node_pos, node_neg):
+    def conflict_inductive_case(self, path, p, node_pos, node_neg):
         self.inductive_calls += 1
         # If the sub-proof doesn't use ~p, it's valid for tau alone
         if -p not in node_pos.clause:
