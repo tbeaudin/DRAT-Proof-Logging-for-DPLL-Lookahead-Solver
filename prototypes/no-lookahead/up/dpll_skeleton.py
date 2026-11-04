@@ -66,6 +66,8 @@ def dpll(clauses, logger: ProofLogger):
         x = free[0]
         refs = []
         for lit in (x, -x):
+            # seach(path + [lit]) instead of search(trail + [lit]) since failed path solver shouldn't log 
+            # literals that are implied by unit prop
             model, ref = search(path + [lit])
             if model is not None:
                 return model, None
