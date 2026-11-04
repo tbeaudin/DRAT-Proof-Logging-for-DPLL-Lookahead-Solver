@@ -2,17 +2,19 @@
 """
 DPLL solver: failed paths.
 
-Every time a branch is found UNSAT,
-the solver logs the negation of the decision literals on the current path.
-For example, with decisions v1=1, v2=0, v3=1 it logs
+When a branch is found UNSAT, the solver logs the negation of the decision
+literals on the current path, unless that branch is the second child tried at
+its parent. For example, with decisions v1=1, v2=0, v3=1 it logs
 
     -1 2 -3 0
 
 Each logged clause is RUP, so the proof is valid DRAT:
   * conflict leaf: setting the path literals and unit propagating over the
     original clauses reproduces the conflict;
-  * inner node: both children (path + x and path + -x) were logged before it,
-    so under the path literals those two clauses force x and -x.
+  * inner node: the first child's clause (for path + x) was logged before it,
+    so under the path literals it forces -x. That puts the checker on the
+    second child's path, which unit propagation refutes in the same way, so
+    the second child's clause never needs to be written.
 The root logs the empty clause "0", which completes the proof.
 
 The search itself is the shared skeleton in ../dpll_skeleton.py; this file only
@@ -28,8 +30,9 @@ Command line (the interface every logger implements, see benchmark/README):
              c solve-time <seconds>           (solving time, excluding startup)
              c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
     exit     10 = SAT, 20 = UNSAT
-    PROOF    DRAT proof; written for SAT formulas too (the failed branches),
-             so it also measures search effort. Omit it to skip logging.
+    PROOF    DRAT proof; written for SAT formulas too (the failed branches that
+             were tried first), so it also measures search effort. Omit it to
+             skip logging.
 """
 
 import os
@@ -40,7 +43,8 @@ from dpll_skeleton import main
 
 
 class FailedPaths:
-    """A ProofLogger (see ../proof_logger.py) that logs every failed path."""
+    """A ProofLogger (see ../proof_logger.py) that logs the root and each failed
+    path that was tried first at its parent."""
 
     def __init__(self):
         self.lemmas = []  # the logged clauses, in the order they were derived
@@ -48,7 +52,10 @@ class FailedPaths:
     def log(self, path):
         # Negation of the branching literals on this path.
         lemma = [-lit for lit in path]
-        self.lemmas.append(lemma)
+        # The skeleton tries x before -x, so a positive last literal means this
+        # was the first child tried; the second child follows by unit propagation.
+        if not path or path[-1] > 0:
+            self.lemmas.append(lemma)
         return lemma
 
     def conflict_base_case(self, path, clause, trail, reason):
