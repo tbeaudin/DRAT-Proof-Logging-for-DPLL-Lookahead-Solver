@@ -1,0 +1,5 @@
+c the clauses from our discussion (SATISFIABLE)
+p cnf 6 3
+3 2 -1 0
+4 5 0
+2 -3 6 0
