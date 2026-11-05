@@ -56,17 +56,34 @@ def preselect(clauses, variables, reason):
     return [v for v in variables if v not in reason and -v not in reason]
 
 
-def propagation_product(clauses, trail, trail_pos, trail_neg):
-    """The default decision heuristic: how many literals each branch assigns, multiplied."""
-    return (len(trail_pos) - len(trail)) * (len(trail_neg) - len(trail))
+MOMS_K = 10  # how heavily moms favours total occurrences over balance between polarities
 
 
-def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristic=propagation_product):
+def moms(clauses, trail, variable, trail_pos, trail_neg):
+    """The default decision heuristic, MOMs (Maximum Occurrences in clauses of Minimum Size):
+    (f(x) + f(-x)) * 2^k + f(x) * f(-x), where f(l) counts the occurrences of l in the shortest
+    clauses not yet satisfied under `trail`, with falsified literals removed.
+    The probe trails aren't used; other heuristics can use them.
+    """
+    assigned = set(trail)
+    reduced = [[lit for lit in clause if -lit not in assigned]
+               for clause in clauses if not any(lit in assigned for lit in clause)]
+    if not reduced:
+        return 0
+    smallest = min(len(clause) for clause in reduced)
+    shortest = [clause for clause in reduced if len(clause) == smallest]
+    pos = sum(variable in clause for clause in shortest)
+    neg = sum(-variable in clause for clause in shortest)
+    return (pos + neg) * 2 ** MOMS_K + pos * neg
+
+
+def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristic=moms):
     """Failed literal detection, repeated until no literal fails, then choose a branching variable.
 
     `trail` and `reason` give the current assignment tau, already unit propagated without
-    conflict. `decision_heuristic(clauses, trail, trail_pos, trail_neg)` weights each variable
-    that survives probing, given the trails of its two probes; the highest weight is branched on.
+    conflict. `decision_heuristic(clauses, trail, variable, trail_pos, trail_neg)` weights each
+    variable that survives probing, given the trails of its two probes; the highest weight is
+    branched on.
 
     Returns (conflict, trail, reason, x):
       conflict  a clause of `clauses` falsified after failed literals were assigned, or None
@@ -94,7 +111,7 @@ def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristi
                     break
                 probes[lit] = probe_trail
             else:  # neither polarity failed
-                weights[variable] = decision_heuristic(clauses, trail, probes[variable], probes[-variable])
+                weights[variable] = decision_heuristic(clauses, trail, variable, probes[variable], probes[-variable])
     x = max(weights, key=weights.get, default=None)
     return None, trail, reason, x
 
