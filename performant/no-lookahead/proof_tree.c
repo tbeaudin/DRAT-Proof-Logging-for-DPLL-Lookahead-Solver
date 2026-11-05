@@ -1,0 +1,175 @@
+#include "proof_tree.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHUNK_BYTES ((size_t)1 << 20)
+
+struct ProofTree {
+    char *chunk;
+    size_t chunk_left;
+    ProofNode **free_by_len;   /* freed nodes, linked through parent1 */
+    uint32_t free_cap;
+    int32_t *scratch;
+    uint32_t scratch_cap;
+};
+
+static void oom(void) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+}
+
+ProofTree *pt_new(void) {
+    ProofTree *t = calloc(1, sizeof *t);
+    if (!t) oom();
+    return t;
+}
+
+static ProofNode *node_alloc(ProofTree *t, uint32_t len) {
+    ProofNode *n;
+#ifdef CHECKED_ALLOC   /* each node on its own, so the checker sees overruns and use after free */
+    (void)t;
+    /* Rounded up to keep nodes aligned when each allocation ends at a guard page. */
+    n = malloc((sizeof(ProofNode) + (size_t)len * sizeof(int32_t) + 7) & ~(size_t)7);
+    if (!n) oom();
+#else
+    if (len < t->free_cap && t->free_by_len[len]) {
+        n = t->free_by_len[len];
+        t->free_by_len[len] = n->parent1;
+    } else {
+        size_t bytes = (sizeof(ProofNode) + (size_t)len * sizeof(int32_t) + 7) & ~(size_t)7;
+        if (bytes > t->chunk_left) {
+            size_t size = bytes > CHUNK_BYTES ? bytes : CHUNK_BYTES;
+            t->chunk = malloc(size);
+            if (!t->chunk) oom();
+            t->chunk_left = size;
+        }
+        n = (ProofNode *)t->chunk;
+        t->chunk += bytes;
+        t->chunk_left -= bytes;
+    }
+#endif
+    n->parent1 = n->parent2 = NULL;
+    n->deps = NULL;
+    n->ndeps = 0;
+    n->len = len;
+    n->kind = NODE_INPUT;
+    n->written = false;
+    n->shared = false;
+    return n;
+}
+
+static void node_free(ProofTree *t, ProofNode *n) {
+#ifdef CHECKED_ALLOC
+    (void)t;
+    free(n);
+    return;
+#else
+    if (n->len >= t->free_cap) {
+        uint32_t cap = t->free_cap ? t->free_cap : 64;
+        while (cap <= n->len) cap *= 2;
+        t->free_by_len = realloc(t->free_by_len, cap * sizeof *t->free_by_len);
+        if (!t->free_by_len) oom();
+        memset(t->free_by_len + t->free_cap, 0, (cap - t->free_cap) * sizeof *t->free_by_len);
+        t->free_cap = cap;
+    }
+    n->parent1 = t->free_by_len[n->len];
+    t->free_by_len[n->len] = n;
+#endif
+}
+
+static int cmp_int32(const void *a, const void *b) {
+    int32_t x = *(const int32_t *)a, y = *(const int32_t *)b;
+    return (x > y) - (x < y);
+}
+
+ProofNode *pt_leaf(ProofTree *t, NodeKind kind, const int32_t *lits, uint32_t len) {
+    ProofNode *n = node_alloc(t, len);
+    n->kind = (uint8_t)kind;
+    if (len) memcpy(n->lits, lits, len * sizeof *lits);
+    if (len <= 16) {   /* almost always: conflict clauses are short */
+        for (uint32_t i = 1; i < len; i++) {
+            int32_t x = n->lits[i];
+            uint32_t j = i;
+            while (j && n->lits[j - 1] > x) {
+                n->lits[j] = n->lits[j - 1];
+                j--;
+            }
+            n->lits[j] = x;
+        }
+    } else {
+        qsort(n->lits, len, sizeof *n->lits, cmp_int32);
+    }
+    return n;
+}
+
+bool pt_contains(const ProofNode *n, int32_t d) {
+    uint32_t lo = 0, hi = n->len;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (n->lits[mid] < d) lo = mid + 1;
+        else if (n->lits[mid] > d) hi = mid;
+        else return true;
+    }
+    return false;
+}
+
+ProofNode *pt_resolve(ProofTree *t, ProofNode *pos, ProofNode *neg, int32_t p) {
+    uint32_t need = pos->len + neg->len;
+    if (need > t->scratch_cap) {
+        t->scratch_cap = need * 2;
+        t->scratch = realloc(t->scratch, t->scratch_cap * sizeof *t->scratch);
+        if (!t->scratch) oom();
+    }
+    int32_t *out = t->scratch;
+    uint32_t i = 0, j = 0, k = 0;
+    while (i < pos->len || j < neg->len) {
+        int32_t v;
+        if (j >= neg->len || (i < pos->len && pos->lits[i] <= neg->lits[j])) {
+            v = pos->lits[i++];
+            if (v == -p) continue;
+            /* The same literal in both: take it once. */
+            if (j < neg->len && neg->lits[j] == v) j++;
+        } else {
+            v = neg->lits[j++];
+            if (v == p) continue;
+        }
+        out[k++] = v;
+    }
+    ProofNode *n = node_alloc(t, k);
+    if (k) memcpy(n->lits, out, k * sizeof *out);
+    n->kind = NODE_RESOLVENT;
+    n->parent1 = pos;
+    n->parent2 = neg;
+    return n;
+}
+
+void pt_discard(ProofTree *t, ProofNode *n) {
+    if (!n || n->shared) return;
+    pt_discard(t, n->parent1);
+    pt_discard(t, n->parent2);
+    free(n->deps);   /* the clauses it depended on stay: others may use them */
+    node_free(t, n);
+}
+
+static void write_node(ProofNode *n, ProofWriter *proof) {
+    if (n == NULL || n->written) return;
+    n->written = true;
+    for (uint32_t i = 0; i < n->ndeps; i++) write_node(n->deps[i], proof);
+    write_node(n->parent1, proof);
+    write_node(n->parent2, proof);
+    if (n->kind == NODE_INPUT) return;   /* already in the formula */
+    if (n->len == 0) pw_space(proof);
+    for (uint32_t i = 0; i < n->len; i++) pw_dense(proof, n->lits[i]);
+    pw_end(proof);
+}
+
+void pt_export(ProofNode *root, ProofWriter *proof) {
+    if (!root) return;   /* SAT: no refutation to write */
+    if (root->kind == NODE_INPUT) {   /* the formula has the empty clause */
+        pw_end(proof);
+        return;
+    }
+    write_node(root, proof);
+}

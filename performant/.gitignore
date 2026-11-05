@@ -1,0 +1,9 @@
+# build output
+solve
+solve-checked
+solve-asan
+*.dSYM/
+# benchmark runs and test output
+benchmarks/
+.test-output/
+__pycache__/

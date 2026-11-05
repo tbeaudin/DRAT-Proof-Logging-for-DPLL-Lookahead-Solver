@@ -1,0 +1,70 @@
+/*
+ * DPLL solver: failed paths.
+ * See prototypes/no-lookahead/up/dpll-logger-failed-paths-up/dpll.py.
+ *
+ * When a branch is found UNSAT, the solver logs the negation of the decision literals
+ * on the current path, unless that branch is the second child tried at its parent.
+ * Each logged clause is RUP:
+ *   - conflict leaf: setting the path literals and unit propagating reproduces the conflict;
+ *   - inner node: the first child's clause forces -x under the path, which puts the
+ *     checker on the second child's path, refuted in the same way, so the second
+ *     child's clause never needs to be written.
+ * The root logs the empty clause "0", which completes the proof.
+ */
+#include <stdlib.h>
+
+#include "dpll_skeleton.h"
+#include "proof_logger.h"
+
+typedef struct {
+    ProofLogger logger;
+    ProofWriter *proof;
+} FailedPaths;
+
+static void log_path(FailedPaths *self, const Lit *path, uint32_t path_len) {
+    /* The skeleton tries x before -x, so a positive last literal means this was the
+     * first child tried; the second child follows by unit propagation. */
+    if (path_len == 0 || lit_is_pos(path[path_len - 1])) {
+        for (uint32_t i = 0; i < path_len; i++) pw_lit(self->proof, lit_neg(path[i]));
+        pw_end(self->proof);
+    }
+}
+
+static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t path_len, int32_t clause,
+                                const UpState *state) {
+    (void)clause, (void)state;
+    log_path((FailedPaths *)logger, path, path_len);
+    return NULL;
+}
+
+static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
+                                     void *ref_pos, void *ref_neg) {
+    (void)lit, (void)ref_pos, (void)ref_neg;
+    log_path((FailedPaths *)logger, path, path_len);
+    return NULL;
+}
+
+/* The lemmas were written as they were derived. */
+static void export_proof(void *self, void *refutation, ProofWriter *proof) {
+    (void)self, (void)refutation, (void)proof;
+}
+
+/* Dummy value for the failed paths solver. */
+static double skipped_resolution_rate(void *self) {
+    (void)self;
+    return 0.0;
+}
+
+static void *make_logger(const Formula *formula, ProofWriter *proof) {
+    (void)formula;
+    FailedPaths *self = calloc(1, sizeof *self);
+    if (!self) exit(1);
+    self->logger.base.export_proof = export_proof;
+    self->logger.base.skipped_resolution_rate = skipped_resolution_rate;
+    self->logger.conflict_base_case = conflict_base_case;
+    self->logger.conflict_inductive_case = conflict_inductive_case;
+    self->proof = proof;
+    return self;
+}
+
+int main(int argc, char **argv) { return dpll_skeleton_main(argc, argv, make_logger); }
