@@ -14,12 +14,16 @@ Each logged clause is RUP, so the proof is valid DRAT:
   * inner node: the first child's clause (for path + x) was logged before it,
     so under the path literals it forces -x. That puts the checker on the
     second child's path, which unit propagation refutes in the same way, so
-    the second child's clause never needs to be written.
+    the second child's clause never needs to be written;
+  * failed literal: if unit propagating the path and a literal l gives a conflict,
+    the solver logs the negated path together with -l. Setting the path literals
+    and l reproduces the conflict, using the clauses logged so far. This clause
+    is always written, since unit propagation can't rediscover a failed literal.
 The root logs the empty clause "0", which completes the proof.
 
 The search itself is the shared skeleton in ../dpll_skeleton.py; this file only
 implements the ProofLogger interface (../proof_logger.py): what is logged at
-a conflict leaf and at an inner node, and how it is written out.
+a conflict leaf, at an inner node and for a failed literal, and how it is written out.
 
 Command line (the interface every logger implements, see benchmark/README):
 
@@ -43,8 +47,8 @@ from dpll_skeleton import main
 
 
 class FailedPaths:
-    """A ProofLogger (see ../proof_logger.py) that logs the root and each failed
-    path that was tried first at its parent."""
+    """A ProofLogger (see ../proof_logger.py) that logs the root, each failed path
+    that was tried first at its parent, and each failed literal."""
 
     def __init__(self):
         self.lemmas = []  # the logged clauses, in the order they were derived
@@ -63,6 +67,12 @@ class FailedPaths:
 
     def conflict_inductive_case(self, path, lit, ref_pos, ref_neg):
         return self.log(path)
+
+    def failed_literal(self, path, lit, conflict, trail, reason):
+        # Skips the filter in log: the first-child test doesn't apply to a failed literal.
+        lemma = [-l for l in path] + [-lit]
+        self.lemmas.append(lemma)
+        return lemma
 
     def export_proof(self, refutation, proof):
         for lemma in self.lemmas:
