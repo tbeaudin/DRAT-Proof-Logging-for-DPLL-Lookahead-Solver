@@ -1,42 +1,36 @@
 """
-The proof logging interface shared by the no-lookahead DPLL solvers with unit
-propagation.
-
-The DPLL solver skeleton uses this interface when it reaches a conflict:
-    1. `conflict_base_case`: called when unit prop derives a conflict 
-    2. `conflict_inductive_case`: called when both branches on a decision variable fail
-
-Both functions return a "refutation", which is to be thought of as evidence demonstrating that
-formula under the current partial assignment is UNSAT.
-
-The solver's lookahead also uses it when a probed literal fails:
-    3. `failed_literal`: called when unit prop on a probed literal derives a conflict
-
-This function returns a refutation for the path extended by the failed literal, which
-justifies the literal's negation.
-
-Each solver's dpll.py implements this interface with a class of its own, and
-hands that class to dpll_skeleton.main.
+Defines the interface used by the DPLL skeleton for building DRAT proofs.
 """
 
 from dataclasses import dataclass
 from typing import Any, Optional, Protocol, TextIO, Union
 
+"""
+We introduce the concept of a "refutation". Given the formula G and a partial assignment T, 
+a refutation, informally, is a "proof" of why G is FALSE under the assignment T.
+"""
 
+"""
+Defines the sum type Reason, which represents the "reason" why a particular literal has been learned. 
+It has two constructors:
+    1. UnitProp(reason clause): represents a literal learned by unit propagation.
+
+    2. FailedLit(refutation): represents a literal l learned by failed literal detection; 
+    If l was learned under the assignment T, then refutation is a proof that T and -l falsifies the formula. 
+    So, this acts as a reason for knowing l under T.
+
+Reason could also be None, which represents decision literals which don't have a "reason" for being true.
+"""
 @dataclass(frozen=True)
 class UnitProp:
-    """The literal was forced by unit propagation on `clause`, a clause of the formula."""
     clause: list
 
 
 @dataclass(frozen=True)
 class FailedLit:
-    """The literal is the negation of a failed literal; `refutation` is what
-    `failed_literal` returned for it."""
     refutation: Any
 
 
-# Why a literal on the trail holds: None for a decision, otherwise UnitProp or FailedLit.
 Reason = Optional[Union[UnitProp, FailedLit]]
 
 
@@ -47,9 +41,8 @@ class ProofLogger(Protocol):
 
         `trail` lists the true literals in the order they were assigned, and
         `reason` maps each of them to why it holds: None for a decision,
-        UnitProp(clause) if a clause of the formula forced it, or
-        FailedLit(refutation) for the negation of a failed literal, where
-        `refutation` is the one returned by `failed_literal`.
+        UnitProp(reason clause) if it was learned by unit propagation, or
+        FailedLit(refutation) if it was learned by failed literal detection.
 
         Returns a refutation for `path`."""
         ...
@@ -66,10 +59,7 @@ class ProofLogger(Protocol):
         `trail` and `reason` are as in `conflict_base_case`, with `lit` recorded as
         a decision.
 
-        Returns a refutation for path + [lit]. If its clause (see
-        `view_refutation_clause`) contains -lit, the skeleton records
-        FailedLit(refutation) as the reason for -lit; otherwise it already
-        refutes `path`."""
+        Returns a refutation for path + [lit]."""
         ...
 
     def view_refutation_clause(self, refutation):

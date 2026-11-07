@@ -21,10 +21,6 @@ Each logged clause is RUP, so the proof is valid DRAT:
     is always written, since unit propagation can't rediscover a failed literal.
 The root logs the empty clause "0", which completes the proof.
 
-The search itself is the shared skeleton in ../dpll_skeleton.py; this file only
-implements the ProofLogger interface (../proof_logger.py): what is logged at
-a conflict leaf, at an inner node and for a failed literal, and how it is written out.
-
 Command line (the interface every logger implements, see benchmark/README):
 
     python dpll.py FORMULA.cnf [PROOF.drat]

@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
 """
-Shared skeleton for the no-lookahead DPLL solvers with unit propagation.
-
-The search is the same for both failed paths and resolution refutation solvers: unit propagate the decisions on the
-current path, stop the branch if that falsifies a clause, and otherwise branch
-on the first unassigned variable (in a fixed order), trying x before -x. What
-is recorded along the way is up to a ProofLogger (see proof_logger.py),
-which is told about every conflict found by unit propagation and every branch
-where both children failed, and writes the DRAT proof at the end.
+DPLL skeleton used by both failed paths and resolution refutation solvers. 
 
 Each logger's dpll.py implements the command line interface (see
 ../dpll_cli.py and benchmark/README) with
@@ -33,7 +26,7 @@ def propagate(clauses, trail, reason):
     Returns (conflict, trail, reason):
       conflict  a clause of `clauses` falsified by the propagated assignment, or None
       trail     true literals in the order they were assigned
-      reason    literal -> Reason (see proof_logger): None for decisions, UnitProp(clause) if forced
+      reason    literal -> Reason (see proof_logger): None for decisions, UnitProp(reason clause) if forced
     """
     reason = dict(reason)
     trail = list(trail)
@@ -87,8 +80,8 @@ def lookahead(path, variables, trail, reason, clauses, logger: ProofLogger, deci
     branched on.
 
     Returns (refutation, trail, reason, x):
-      refutation  a refutation of `clauses` under `path`, or None
-      trail     tau extended by the failed literals and what they imply
+      refutation  a refutation of `clauses` under `path`, or None if no conflict detected
+      trail     `path` extended by the failed literals and what they imply
       reason    as in propagate; a failed literal's negation maps to FailedLit(refutation)
       x         the variable to branch on, or None if there was a conflict or nothing is left unassigned
     """
@@ -108,10 +101,14 @@ def lookahead(path, variables, trail, reason, clauses, logger: ProofLogger, deci
                     if -lit in logger.view_refutation_clause(refutation):
                         conflict, trail, reason = propagate(clauses, trail + [-lit], {**reason, -lit: FailedLit(refutation)})
                         if conflict is not None:
+                            # the conflict was detected before choosing a decision variable, so this is 
+                            # a base case conflict
                             return logger.conflict_base_case(path, conflict, trail, reason), trail, reason, None
                         changed = True
                         break
                     else:
+                        # the `refutation` already falsifies `path`, since we knew it falsified path + [lit] and we know 
+                        # -lit is not in `view_refutation_clause(refutation)`
                         return refutation, trail, reason, None
                 probes[lit] = probe_trail
             else:  # neither polarity failed

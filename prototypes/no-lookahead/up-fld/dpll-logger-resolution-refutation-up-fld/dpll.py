@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
 """
-DPLL solver: resolution refutation with unit propagation
+DPLL solver: resolution refutation
 
 Given a formula G and a non-failing partial assignment tau, the solver either extends tau to a satisfying assignment for G or
 produces a resolution proof of a clause C from G such that C | tau is the empty clause. At the top level, tau is empty, so
 a resolution proof of the empty clause is produced from G if G is UNSAT.
-
-Each logged clause is RUP, so it is also valid DRAT: the logged clauses are precisely the resolvents from the resolution
-proof of Bottom from the original formula G. So:
-  * Leaf resolvent case: if the resolvent C is produced by resolving D and E on variable p, where D and E are clauses in G, then negating C falsifies
-    either D or E. So, C is RUP.
-  * Node resolvent case: if the resolvent C is produced by resolving D and E on variable p, where D and E are RUP, then negating C again
-    falsifies either D or E. So, C is RUP.
-
-The search itself is the shared skeleton in ../dpll_skeleton.py; this file only implements the ProofLogger interface
-(../proof_logger.py): how the conflict found by unit propagation is turned into a proof leaf, how the proof tree is
-built at a branch where both sides fail, and how the tree is written out as DRAT.
 
 Command line (the interface every logger implements, see benchmark/README):
 
@@ -37,17 +26,28 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from dpll_skeleton import main
 from proof_logger import FailedLit, ProofLogger, UnitProp
 
+"""
+ProofNode is the type of resolution proof trees. 
 
+A ProofNode with clause C at the head represents a DRAT proof of C from the original formula, because:
+    1. If C has no parents, it is guaranteed to be either be a clause in the formula or be derivable 
+    by unit propagation.
+
+    2. If C has parents P1 and P2, then by IH P1 and P2 represent RUP proofs. Since C was derived by 
+    resolving P1 with P2, C is also RUP.
+"""
 class ProofNode:
-    """Represents a node in the resolution proof tree."""
-    def __init__(self, clause, parent1=None, parent2=None, pivot=None, derived=False):
+    def __init__(self, clause, parent1=None, parent2=None, derived=False):
+        """
+        Arguments:
+            `clause`: a RUP clause for the original formula G + the clauses represented by `parent1` and `parent2`
+            `parent{1,2}`: represent resolution proofs for `parent1` and `parent2` if `clause` is derived by resolving the two 
+            `derived`: False if `clause` was in the original formula, else True
+        """
         self.clause = tuple(sorted(set(clause)))
-        # True if the clause was derived by resolution, False if it is a clause of the formula.
-        # Not implied by the parents: analyze drops the formula clauses it resolves with.
         self.derived = derived
         self.parent1 = parent1
         self.parent2 = parent2
-        self.pivot = pivot
 
 
 def reason_clause(r):
@@ -112,7 +112,7 @@ class ResolutionRefutation(ProofLogger):
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
-        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, pivot=p, derived=True)
+        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, derived=True)
 
     def failed_literal(self, path, lit, conflict, trail, reason):
         return self.conflict_base_case(path + [lit], conflict, trail, reason)
