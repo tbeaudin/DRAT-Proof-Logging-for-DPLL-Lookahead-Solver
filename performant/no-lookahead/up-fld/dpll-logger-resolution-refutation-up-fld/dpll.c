@@ -1,20 +1,19 @@
 /*
  * DPLL solver: resolution refutation, with failed literal detection.
+ * See prototypes/no-lookahead/up-fld/dpll-logger-resolution-refutation-up-fld/dpll.py.
  *
- * The prototype's logger in prototypes/no-lookahead/up-fld/ doesn't implement
- * failed_literal yet. This follows the design it was planned around (see README):
+ * Given a formula G and a non-failing partial assignment tau, the solver either extends tau
+ * to a satisfying assignment, or produces a resolution proof of a clause C from G such that
+ * C | tau is the empty clause. At the top level tau is empty, so C is the empty clause.
  *
- *   - A failed literal is analyzed like a conflict, with the probed literal as a decision,
- *     which gives D | -lit, where D only has negated decisions. Unlike a failed path's
- *     lemma, D only has the decisions that mattered.
- *   - That clause is recorded as the reason for -lit, so a later analyze() resolves on it
- *     just as it does on a clause of the formula: C still only mentions decisions.
- *   - A clause derived through it is only RUP if it's written first, so it's recorded as a
- *     dependency, and the proof is a DAG rather than a tree: one failed literal can be used
- *     by many leaves below it. A failed-literal clause no surviving node depends on is
- *     never written.
+ *   - A failed literal is refuted like a conflict on path + [lit]: analyze gives D, where
+ *     D only has negated decisions, normally including -lit.
+ *   - That refutation is the reason for -lit (FailedLit), so a later analyze() resolves on
+ *     its clause just as it does on a clause of the formula: C still only mentions decisions.
+ *   - Resolving on it makes the clause so far and the refutation the parents of the resolvent,
+ *     so both are written before it. One refutation can be the parent of many nodes, and the
+ *     export writes it (and what it depends on) once for each, as the prototype does.
  */
-#include <stdio.h>
 #include <stdlib.h>
 
 #include "analyze.h"
@@ -38,7 +37,7 @@ static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t p
     /* No decisions involved: the conflict clause itself is the proof leaf. */
     if (path_len == 0 && state->trail_n == 0) return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
     if (!self->analyzer) self->analyzer = analyzer_new(state);
-    return analyze(self->analyzer, self->tree, state, clause);
+    return analyze(self->analyzer, self->tree, state, clause, false);
 }
 
 static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
@@ -64,19 +63,21 @@ static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint3
     return pt_resolve(self->tree, node_pos, node_neg, p);
 }
 
+/* conflict_base_case(path + [lit], ...) in the prototype. path + [lit] isn't empty, so
+ * that's always analyze. */
 static void *failed_literal(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                             int32_t conflict, const UpState *state) {
-    (void)path, (void)path_len;
+    (void)path, (void)path_len, (void)lit;
     ResolutionRefutation *self = (ResolutionRefutation *)logger;
     if (!self->analyzer) self->analyzer = analyzer_new(state);
-    ProofNode *node = analyze(self->analyzer, self->tree, state, conflict);
-    node->shared = true;
-    /* If the conflict didn't depend on lit, propagation would have found it without the probe. */
-    if (!pt_contains(node, -lit_dense(lit))) {
-        fprintf(stderr, "internal error: failed-literal clause doesn't contain the literal's negation\n");
-        abort();
-    }
+    ProofNode *node = analyze(self->analyzer, self->tree, state, conflict, false);
+    node->shared = true;   /* the reason for -lit: a parent of every node resolved on it */
     return node;
+}
+
+static bool refutation_contains(ProofLogger *logger, void *refutation, Lit lit) {
+    (void)logger;
+    return pt_contains(refutation, lit_dense(lit));
 }
 
 static void export_proof(void *self, void *refutation, ProofWriter *proof) {
@@ -98,6 +99,7 @@ static void *make_logger(const Formula *formula, ProofWriter *proof) {
     self->logger.conflict_base_case = conflict_base_case;
     self->logger.conflict_inductive_case = conflict_inductive_case;
     self->logger.failed_literal = failed_literal;
+    self->logger.refutation_contains = refutation_contains;
     self->formula = formula;
     self->tree = pt_new();
     return self;

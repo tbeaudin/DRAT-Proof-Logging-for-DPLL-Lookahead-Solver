@@ -10,8 +10,6 @@
  * in how the work is done: the prototype's moms rescans the clauses for every variable.
  * The assignment doesn't change within a pass that keeps its weights, so this scans once
  * per pass, on the first weight asked for, and gets the same weights.
- *
- * In the prototype, search() doesn't call lookahead() yet. Here it does; see README.
  */
 #include "dpll_skeleton.h"
 
@@ -61,7 +59,8 @@ static uint32_t preselect(const UpState *s, uint32_t *out) {
  * shortest clauses not yet satisfied, with falsified literals removed. */
 typedef struct {
     bool ready;
-    uint64_t *occurrences;     /* literal -> f(l) */
+    uint64_t *occurrences;     /* literal -> f(l): the shortest clauses it's in */
+    uint32_t *counted_in;      /* literal -> the clause + 1 that last counted it */
     uint32_t *reduced_len;     /* clause -> length with false literals removed; 0 if satisfied */
 } Moms;
 
@@ -85,11 +84,16 @@ static void moms_count(Moms *m, const UpState *s) {
         if (!satisfied && len < smallest) smallest = len;
     }
     memset(m->occurrences, 0, 2 * (size_t)s->nvars * sizeof *m->occurrences);
+    memset(m->counted_in, 0, 2 * (size_t)s->nvars * sizeof *m->counted_in);
     for (uint32_t c = 0; c < s->nclauses; c++) {
         if (m->reduced_len[c] != smallest) continue;
         for (uint32_t i = s->start[c]; i < s->start[c + 1]; i++) {
             Lit l = s->lits[i];
-            if (val[l] == 0) m->occurrences[l]++;
+            /* `variable in clause`: a repeated literal counts once */
+            if (val[l] == 0 && m->counted_in[l] != c + 1) {
+                m->counted_in[l] = c + 1;
+                m->occurrences[l]++;
+            }
         }
     }
     m->ready = true;
@@ -109,8 +113,9 @@ static DecisionHeuristic moms_heuristic(const Formula *f) {
     Moms *m = calloc(1, sizeof *m);
     if (!m) exit(1);
     m->occurrences = malloc((2 * (size_t)f->nvars + 1) * sizeof *m->occurrences);
+    m->counted_in = malloc((2 * (size_t)f->nvars + 1) * sizeof *m->counted_in);
     m->reduced_len = malloc(((size_t)f->nclauses + 1) * sizeof *m->reduced_len);
-    if (!m->occurrences || !m->reduced_len) exit(1);
+    if (!m->occurrences || !m->counted_in || !m->reduced_len) exit(1);
     return (DecisionHeuristic){.state = m, .uses_probe_trails = false,
                                .begin_pass = moms_begin_pass, .weight = moms};
 }
@@ -122,10 +127,13 @@ static DecisionHeuristic moms_heuristic(const Formula *f) {
 /* Failed literal detection, repeated until no literal fails, then choose a branching variable.
  *
  * s->up is the current assignment tau, already unit propagated without conflict. On return
- * it's tau extended by the failed literals and what they imply. Returns a falsified clause
- * or NO_CONFLICT, and sets *x to the variable to branch on, or NO_VARIABLE if there was a
- * conflict or nothing is left unassigned. */
-static int32_t lookahead(Search *s, uint32_t path_len, uint32_t *x) {
+ * it's tau extended by the failed literals and what they imply; the negation of a failed
+ * literal has the reason FailedLit(refutation).
+ *
+ * Returns true if a conflict was detected, with *refutation a refutation of the formula under
+ * `path`. Otherwise false, with *x the variable to branch on, or NO_VARIABLE if nothing is
+ * left unassigned. */
+static bool lookahead(Search *s, uint32_t path_len, uint32_t *x, void **refutation) {
     UpState *up = &s->up;
     DecisionHeuristic *h = &s->heuristic;
     uint32_t best = NO_VARIABLE;
@@ -152,13 +160,24 @@ static int32_t lookahead(Search *s, uint32_t path_len, uint32_t *x) {
                 int32_t conflict = up_propagate(up);
                 if (conflict != NO_CONFLICT) {
                     /* lit failed, so -lit holds. If -lit also fails, this propagate finds the conflict. */
-                    void *clause = s->logger->failed_literal(s->logger, s->path, path_len, lit, conflict, up);
+                    void *ref = s->logger->failed_literal(s->logger, s->path, path_len, lit, conflict, up);
                     s->stats->failed_literals++;
                     up_undo(up, mark);
-                    up_assign(up, lit_neg(lit), REASON_LEMMA);
-                    up->lemma[lit_var(lit)] = clause;
+                    if (!s->logger->refutation_contains(s->logger, ref, lit_neg(lit))) {
+                        /* ref already refutes `path`: it refutes path + [lit], and its clause
+                         * doesn't mention -lit. */
+                        *refutation = ref;
+                        return true;
+                    }
+                    up_assign(up, lit_neg(lit), REASON_FAILED_LIT);
+                    up->refutation[lit_var(lit)] = ref;
                     conflict = up_propagate(up);
-                    if (conflict != NO_CONFLICT) return conflict;
+                    if (conflict != NO_CONFLICT) {
+                        /* The conflict was detected before choosing a decision variable, so
+                         * this is a base case conflict. */
+                        *refutation = s->logger->conflict_base_case(s->logger, s->path, path_len, conflict, up);
+                        return true;
+                    }
                     changed = true;
                     failed = true;
                     break;
@@ -187,7 +206,7 @@ static int32_t lookahead(Search *s, uint32_t path_len, uint32_t *x) {
         }
     }
     *x = best;
-    return NO_CONFLICT;
+    return false;
 }
 
 /* ------------------------------------------------------------------ search */
@@ -195,12 +214,15 @@ static int32_t lookahead(Search *s, uint32_t path_len, uint32_t *x) {
 static bool search(Search *s, uint32_t path_len, void **ref) {
     UpState *up = &s->up;
     s->stats->nodes++;
-    uint32_t x = NO_VARIABLE;
     int32_t conflict = up_propagate(up);
-    if (conflict == NO_CONFLICT) conflict = lookahead(s, path_len, &x);
     if (conflict != NO_CONFLICT) {
         s->stats->leaves++;
         *ref = s->logger->conflict_base_case(s->logger, s->path, path_len, conflict, up);
+        return false;
+    }
+    uint32_t x = NO_VARIABLE;
+    if (lookahead(s, path_len, &x, ref)) {
+        s->stats->leaves++;
         return false;
     }
     if (x == NO_VARIABLE) {   /* every variable set, no clause falsified: SAT */

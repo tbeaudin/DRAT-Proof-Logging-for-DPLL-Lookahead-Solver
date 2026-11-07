@@ -6,9 +6,9 @@
  * a clause, and otherwise branch on the first unassigned variable (in a fixed order),
  * trying x before -x.
  *
- * The prototype propagates each node's decisions from scratch. Here each node extends
- * its parent's assignment, which gives the same assignment and the same conflicts, so
- * the search tree is the same.
+ * As in the prototype, each node propagates its decisions from scratch, not from its
+ * parent's assignment: which clause becomes a literal's reason depends on where the scan
+ * starts, and analyze() follows the reasons.
  */
 #include "dpll_skeleton.h"
 
@@ -25,10 +25,12 @@ typedef struct {
     Lit *path;
 } Search;
 
-/* All variables below `from` are already assigned. */
+/* All variables below `from` are assigned by unit propagation from the decisions. */
 static bool search(Search *s, uint32_t path_len, uint32_t from, void **ref) {
     UpState *up = &s->up;
     s->stats->nodes++;
+    up_undo(up, 0);
+    for (uint32_t i = 0; i < path_len; i++) up_assign(up, s->path[i], REASON_DECISION);
     int32_t conflict = up_propagate(up);
     if (conflict != NO_CONFLICT) {
         s->stats->leaves++;
@@ -45,11 +47,8 @@ static bool search(Search *s, uint32_t path_len, uint32_t from, void **ref) {
     Lit lits[2] = {lit_pos(x), lit_negative(x)};
     void *refs[2] = {NULL, NULL};
     for (int i = 0; i < 2; i++) {
-        uint32_t mark = up->trail_n;
         s->path[path_len] = lits[i];
-        up_assign(up, lits[i], REASON_DECISION);
         if (search(s, path_len + 1, x + 1, &refs[i])) return true;
-        up_undo(up, mark);
     }
     *ref = s->logger->conflict_inductive_case(s->logger, s->path, path_len, lit_pos(x), refs[0], refs[1]);
     return false;

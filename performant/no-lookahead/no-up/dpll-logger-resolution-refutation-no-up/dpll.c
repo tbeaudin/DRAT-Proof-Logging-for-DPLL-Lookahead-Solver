@@ -76,7 +76,10 @@ static void *make_logger(const Formula *formula, ProofWriter *proof) {
     self->logger.conflict_inductive_case = conflict_inductive_case;
     self->formula = formula;
     self->tree = pt_new();
-    self->scratch = malloc((2 * (size_t)formula->nvars + 1) * sizeof *self->scratch);
+    uint32_t longest = 0;   /* repeats included */
+    for (uint32_t c = 0; c < formula->nclauses; c++)
+        if (formula->start[c + 1] - formula->start[c] > longest) longest = formula->start[c + 1] - formula->start[c];
+    self->scratch = malloc(((size_t)longest + 1) * sizeof *self->scratch);
     if (!self->tree || !self->scratch) exit(1);
     return self;
 }

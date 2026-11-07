@@ -8,6 +8,8 @@
  *              v <model> 0                         (SAT only)
  *              c solve-time <seconds>              (solving time, excluding startup)
  *              c skipped-resolution-rate <frac>    (see LoggerBase)
+ *
+ *              That's all the prototype prints. With DPLL_STATS=1 in the environment, also:
  *              c tree-nodes <n>                    search() calls: size of the DPLL tree
  *              c tree-inner-nodes <n>              nodes that branched
  *              c tree-leaves <n>                   conflicts, plus 1 if SAT
@@ -15,7 +17,8 @@
  *              c proof-literals <n>                literals in those lemmas
  *              c failed-literals <n>               literals found by probing (0 without it)
  *              c probes <n>                        literals probed (0 without it)
- *              c propagations <n>                  literals propagated (0 without it)
+ *              c propagations <n>                  literals assigned by unit propagation or
+ *                                                  before it (0 without it)
  *     exit     10 = SAT, 20 = UNSAT
  *     PROOF    DRAT proof. Omit it to skip formatting and writing; counts are unaffected.
  */

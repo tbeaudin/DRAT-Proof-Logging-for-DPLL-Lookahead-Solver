@@ -1,10 +1,24 @@
 /*
- * Unit propagation with two watched literals, shared by the up and up-fld skeletons.
- * It's the counterpart of propagate() in their dpll_skeleton.py.
+ * Unit propagation, shared by the up and up-fld skeletons. It's the counterpart of
+ * propagate() in their dpll_skeleton.py, and reproduces it exactly: the same literals,
+ * in the same trail order, with the same reason clauses, and the same conflict clause.
  *
- * Unit propagation has one fixed point, whatever the order, so this assigns the same
- * literals and finds a conflict in exactly the same cases as the prototypes' repeated
- * scan. The conflict clause and the reasons it picks can differ from theirs.
+ * The prototype scans the clauses in order, in passes, until a pass changes nothing.
+ * At each clause it visits, it skips the clause if satisfied, returns it as the conflict
+ * if every literal is false, and assigns the literal if exactly one occurrence isn't false
+ * (so `1 1` is never unit). Call a clause "actionable" when it's one of the latter two.
+ *
+ * A clause only becomes actionable when one of its literals is falsified, and stays so
+ * until it's visited. So the prototype acts on it at the first visit after that moment:
+ * later in the same pass if its index is past the clause being visited, otherwise in the
+ * next pass. Here two watched (distinct) literals per clause notice the moment, and the
+ * clause is queued under that (pass, index) key. Popping keys in order replays the
+ * prototype's scan, visiting only the clauses it acts on. Visiting a clause that isn't
+ * actionable does nothing, as in the prototype, so queuing a clause too often is harmless.
+ *
+ * Literals assigned before up_propagate (decisions, a probe) count as assigned before the
+ * first pass. Starting from an empty assignment, the clauses that are actionable already
+ * (empty, or one literal) are queued too.
  *
  * Where the prototypes copy `trail` and `reason` down the recursion, this keeps one
  * trail and undoes it on the way back up. Watches need no repair when undoing.
@@ -12,13 +26,14 @@
 #ifndef PROPAGATE_H
 #define PROPAGATE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "dpll_cli.h"
 #include "formula.h"
 
-#define REASON_DECISION (-1)   /* None in the prototypes */
-#define REASON_LEMMA (-2)      /* forced by a clause from the logger: see lemma[] */
+#define REASON_DECISION (-1)   /* None in the prototypes; a clause index is UnitProp(clause) */
+#define REASON_FAILED_LIT (-2) /* FailedLit in the prototypes: the negation of a failed literal, see refutation[] */
 #define NO_CONFLICT (-1)
 
 typedef struct {
@@ -33,31 +48,33 @@ typedef struct {
 
 typedef struct {
     uint32_t nvars, nclauses;
-    uint32_t *start;           /* as in Formula */
-    Lit *lits;                 /* private copy: the first two of each clause are watched */
+    const uint32_t *start;     /* the formula's clauses, as in Formula, repeats included */
+    const Lit *lits;
+    uint32_t *wstart;          /* clause -> its distinct literals, wlits[wstart[c] .. wstart[c + 1]) */
+    Lit *wlits;                /* the first two of each clause are watched */
+    uint32_t *initial;         /* clauses actionable under the empty assignment */
+    uint32_t ninitial;
     int8_t *val;               /* literal -> 1 true, -1 false, 0 unassigned */
     int32_t *reason;           /* variable -> clause index, or REASON_* */
-    void **lemma;              /* variable -> the logger's handle, if REASON_LEMMA */
+    void **refutation;         /* variable -> the logger's refutation, if REASON_FAILED_LIT */
     Lit *trail;                /* true literals in the order they were assigned */
     uint32_t trail_n;
-    uint32_t qhead;            /* trail[qhead..] haven't been propagated yet */
     WatchList *watches;        /* literal -> clauses watching it */
-    int32_t pending_conflict;  /* found while loading the formula */
+    uint64_t *queue;           /* min-heap of (pass << 32 | clause): the visits still to make */
+    uint32_t queue_n;
+    uint8_t *queued;           /* clause -> in the queue */
+    uint32_t pass;             /* the visit being made: clause `pos` in pass `pass` */
+    int64_t pos;               /* -1 before the first visit */
+    bool fresh;                /* nothing propagated since the assignment was empty */
     SearchStats *stats;
 } UpState;
 
-/* Loads the formula, and queues its unit clauses for the first up_propagate. */
 void up_init(UpState *s, const Formula *f, SearchStats *stats);
 
 /* Assign a literal known to be unassigned. */
-static inline void up_assign(UpState *s, Lit l, int32_t reason) {
-    s->val[l] = 1;
-    s->val[lit_neg(l)] = -1;
-    s->reason[lit_var(l)] = reason;
-    s->trail[s->trail_n++] = l;
-}
+void up_assign(UpState *s, Lit l, int32_t reason);
 
-/* Returns a falsified clause's index, or NO_CONFLICT. */
+/* Returns the falsified clause the prototype's propagate returns, or NO_CONFLICT. */
 int32_t up_propagate(UpState *s);
 
 /* Back to the assignment that had `mark` literals. */
@@ -68,7 +85,7 @@ static inline void up_undo(UpState *s, uint32_t mark) {
         s->val[lit_neg(l)] = 0;
     }
     s->trail_n = mark;
-    s->qhead = mark;
+    if (mark == 0) s->fresh = true;
 }
 
 #endif

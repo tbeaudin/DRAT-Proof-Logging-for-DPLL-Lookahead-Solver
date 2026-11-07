@@ -32,7 +32,7 @@ static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t p
         return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
     }
     if (!self->analyzer) self->analyzer = analyzer_new(state);
-    return analyze(self->analyzer, self->tree, state, clause);
+    return analyze(self->analyzer, self->tree, state, clause, true);
 }
 
 static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,

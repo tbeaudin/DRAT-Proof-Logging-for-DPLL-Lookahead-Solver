@@ -38,7 +38,8 @@ typedef struct {
 } Formula;
 
 /* Same grammar as parse_dimacs in prototypes/no-lookahead/dpll_cli.py. Exits on an error.
- * One difference: repeated literals within a clause are removed (see README). */
+ * Clauses are kept as written, repeated literals included: in the prototypes `1 1` has two
+ * unassigned occurrences, so it isn't unit. */
 void formula_parse(const char *path, Formula *out);
 
 #endif

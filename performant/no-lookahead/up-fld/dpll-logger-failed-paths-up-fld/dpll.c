@@ -56,7 +56,13 @@ static void *failed_literal(ProofLogger *logger, const Lit *path, uint32_t path_
     for (uint32_t i = 0; i < path_len; i++) pw_lit(self->proof, lit_neg(path[i]));
     pw_lit(self->proof, lit_neg(lit));
     pw_end(self->proof);
-    return NULL;   /* nothing reads the reason: failed paths only logs the path */
+    return NULL;   /* the prototype returns the lemma; only refutation_contains looks at it */
+}
+
+/* The prototype's view_refutation_clause is the lemma itself: the negated path and -lit. */
+static bool refutation_contains(ProofLogger *logger, void *refutation, Lit lit) {
+    (void)logger, (void)refutation, (void)lit;
+    return true;   /* only asked about -lit, which failed_literal's lemma always has */
 }
 
 /* The lemmas were written as they were derived. */
@@ -79,6 +85,7 @@ static void *make_logger(const Formula *formula, ProofWriter *proof) {
     self->logger.conflict_base_case = conflict_base_case;
     self->logger.conflict_inductive_case = conflict_inductive_case;
     self->logger.failed_literal = failed_literal;
+    self->logger.refutation_contains = refutation_contains;
     self->proof = proof;
     return self;
 }

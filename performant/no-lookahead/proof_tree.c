@@ -51,11 +51,8 @@ static ProofNode *node_alloc(ProofTree *t, uint32_t len) {
     }
 #endif
     n->parent1 = n->parent2 = NULL;
-    n->deps = NULL;
-    n->ndeps = 0;
     n->len = len;
     n->kind = NODE_INPUT;
-    n->written = false;
     n->shared = false;
     return n;
 }
@@ -101,6 +98,10 @@ ProofNode *pt_leaf(ProofTree *t, NodeKind kind, const int32_t *lits, uint32_t le
     } else {
         qsort(n->lits, len, sizeof *n->lits, cmp_int32);
     }
+    uint32_t k = 0;   /* drop repeats: the clause is a set */
+    for (uint32_t i = 0; i < len; i++)
+        if (k == 0 || n->lits[k - 1] != n->lits[i]) n->lits[k++] = n->lits[i];
+    n->len = k;   /* node_free files it under k, which its allocation covers */
     return n;
 }
 
@@ -139,7 +140,7 @@ ProofNode *pt_resolve(ProofTree *t, ProofNode *pos, ProofNode *neg, int32_t p) {
     }
     ProofNode *n = node_alloc(t, k);
     if (k) memcpy(n->lits, out, k * sizeof *out);
-    n->kind = NODE_RESOLVENT;
+    n->kind = NODE_DERIVED;
     n->parent1 = pos;
     n->parent2 = neg;
     return n;
@@ -149,14 +150,13 @@ void pt_discard(ProofTree *t, ProofNode *n) {
     if (!n || n->shared) return;
     pt_discard(t, n->parent1);
     pt_discard(t, n->parent2);
-    free(n->deps);   /* the clauses it depended on stay: others may use them */
     node_free(t, n);
 }
 
+/* Post-order, as linearize_resolution_proof_tree, and like it without remembering what was
+ * written: a node reached along two paths is written twice. */
 static void write_node(ProofNode *n, ProofWriter *proof) {
-    if (n == NULL || n->written) return;
-    n->written = true;
-    for (uint32_t i = 0; i < n->ndeps; i++) write_node(n->deps[i], proof);
+    if (n == NULL) return;
     write_node(n->parent1, proof);
     write_node(n->parent2, proof);
     if (n->kind == NODE_INPUT) return;   /* already in the formula */

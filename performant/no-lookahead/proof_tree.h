@@ -6,6 +6,11 @@
  * membership and resolvents are all cheap. Nodes come from a pool: when an inductive
  * step reuses one child, the other child's whole subtree can never be in the proof,
  * so it's recycled at once, and memory follows the live proof rather than the search.
+ *
+ * With failed literals (up-fld) a node can have several children: a failed literal's
+ * refutation is a parent of every node derived through it. Those nodes are marked
+ * `shared` and never recycled. The export, like the prototype's, doesn't remember what
+ * it has written, so a shared node's subtree is written once for every path to it.
  */
 #ifndef PROOF_TREE_H
 #define PROOF_TREE_H
@@ -17,26 +22,22 @@
 
 typedef enum {
     NODE_INPUT,      /* a clause of the formula: never written */
-    NODE_DERIVED,    /* parents "derived": a clause from conflict analysis */
-    NODE_RESOLVENT   /* the resolvent of parent1 and parent2 */
+    NODE_DERIVED     /* derived (a resolvent, or from conflict analysis): written */
 } NodeKind;
 
 typedef struct ProofNode {
     struct ProofNode *parent1, *parent2;
-    struct ProofNode **deps;   /* failed-literal clauses that must be written first */
-    uint32_t ndeps;
     uint32_t len;
     uint8_t kind;
-    bool written;              /* visited by the export (a node can be reached twice) */
-    bool shared;               /* a failed-literal clause: several nodes may depend on it */
-    int32_t lits[];            /* sorted */
+    bool shared;               /* a failed literal's refutation: may have several children */
+    int32_t lits[];            /* sorted, no repeats */
 } ProofNode;
 
 typedef struct ProofTree ProofTree;
 
 ProofTree *pt_new(void);
 
-/* A new leaf. `lits` is unsorted, without repeats, and is copied. */
+/* A new node without parents. `lits` is unsorted, may have repeats, and is copied. */
 ProofNode *pt_leaf(ProofTree *tree, NodeKind kind, const int32_t *lits, uint32_t len);
 
 bool pt_contains(const ProofNode *node, int32_t dense);
@@ -44,7 +45,7 @@ bool pt_contains(const ProofNode *node, int32_t dense);
 /* (pos.clause \ {-p}) U (neg.clause \ {p}), with pos and neg as parents. */
 ProofNode *pt_resolve(ProofTree *tree, ProofNode *pos, ProofNode *neg, int32_t p);
 
-/* Recycle a node and its subtree, sparing failed-literal clauses. */
+/* Recycle a node and its subtree, sparing shared nodes. */
 void pt_discard(ProofTree *tree, ProofNode *node);
 
 /* linearize_resolution_proof_tree plus the writing loop of export_proof. */

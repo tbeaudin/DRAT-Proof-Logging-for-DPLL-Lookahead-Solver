@@ -2,15 +2,12 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 struct Analyzer {
     bool *in_clause;     /* literal -> in C */
     Lit *touched;        /* every literal ever added to C */
     uint32_t ntouched;
     int32_t *out;
-    ProofNode **deps;
-    uint32_t ndeps, deps_cap;
 };
 
 static void *checked(void *p) {
@@ -39,49 +36,56 @@ static inline void add(Analyzer *a, Lit l) {
     }
 }
 
-ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict) {
+/* C as it is now, as a node with the given parents. If `clear`, C is emptied. */
+static ProofNode *current(Analyzer *a, ProofTree *tree, NodeKind kind, ProofNode *parent1,
+                          ProofNode *parent2, bool clear) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < a->ntouched; i++) {
+        Lit l = a->touched[i];
+        if (a->in_clause[l]) {
+            if (clear) a->in_clause[l] = false;
+            a->out[n++] = lit_dense(l);
+        }
+    }
+    ProofNode *node = pt_leaf(tree, kind, a->out, n);
+    node->parent1 = parent1;
+    node->parent2 = parent2;
+    return node;
+}
+
+ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, bool always_derived) {
     a->ntouched = 0;
-    a->ndeps = 0;
     for (uint32_t i = s->start[conflict]; i < s->start[conflict + 1]; i++) add(a, s->lits[i]);
 
+    bool resolved = false;                       /* C.derived in the prototype */
+    ProofNode *parent1 = NULL, *parent2 = NULL;  /* C.parent1, C.parent2 */
     for (uint32_t t = s->trail_n; t-- > 0;) {
         Lit lit = s->trail[t];
         uint32_t var = lit_var(lit);
         int32_t r = s->reason[var];
         if (r == REASON_DECISION || !a->in_clause[lit_neg(lit)]) continue;
-        a->in_clause[lit_neg(lit)] = false;
-        if (r == REASON_LEMMA) {
-            ProofNode *dep = s->lemma[var];
-            if (a->ndeps == a->deps_cap) {
-                a->deps_cap = a->deps_cap ? a->deps_cap * 2 : 16;
-                a->deps = checked(realloc(a->deps, a->deps_cap * sizeof *a->deps));
-            }
-            a->deps[a->ndeps++] = dep;
-            for (uint32_t i = 0; i < dep->len; i++) {
-                Lit l = lit_from_dense(dep->lits[i]);
+        if (r == REASON_FAILED_LIT) {
+            /* ProofNode(resolvent, parent1=C, parent2=R.refutation). C is the conflict clause
+             * itself if nothing was resolved yet: an input clause, which writes nothing,
+             * the same as no parent. */
+            ProofNode *before = resolved ? current(a, tree, NODE_DERIVED, parent1, parent2, false) : NULL;
+            ProofNode *ref = s->refutation[var];
+            a->in_clause[lit_neg(lit)] = false;
+            for (uint32_t i = 0; i < ref->len; i++) {
+                Lit l = lit_from_dense(ref->lits[i]);
                 if (l != lit) add(a, l);
             }
-        } else {
+            parent1 = before;
+            parent2 = ref;
+        } else {   /* UnitProp: same parents */
+            a->in_clause[lit_neg(lit)] = false;
             for (uint32_t i = s->start[r]; i < s->start[r + 1]; i++) {
                 Lit l = s->lits[i];
                 if (l != lit) add(a, l);
             }
         }
+        resolved = true;
     }
-
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < a->ntouched; i++) {
-        Lit l = a->touched[i];
-        if (a->in_clause[l]) {
-            a->in_clause[l] = false;
-            a->out[n++] = lit_dense(l);
-        }
-    }
-    ProofNode *node = pt_leaf(tree, NODE_DERIVED, a->out, n);
-    if (a->ndeps) {
-        node->deps = checked(malloc(a->ndeps * sizeof *node->deps));
-        memcpy(node->deps, a->deps, a->ndeps * sizeof *node->deps);
-        node->ndeps = a->ndeps;
-    }
-    return node;
+    NodeKind kind = resolved || always_derived ? NODE_DERIVED : NODE_INPUT;
+    return current(a, tree, kind, parent1, parent2, true);
 }

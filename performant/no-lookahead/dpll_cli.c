@@ -81,14 +81,17 @@ int dpll_cli_main(int argc, char **argv, DpllFn dpll, MakeLoggerFn make_logger) 
     LoggerBase *base = run.logger;
     printf("c solve-time %.6f\n", run.elapsed);
     printf("c skipped-resolution-rate %.6f\n", base->skipped_resolution_rate(run.logger));
-    printf("c tree-nodes %" PRIu64 "\n", run.stats.nodes);
-    printf("c tree-inner-nodes %" PRIu64 "\n", run.stats.inner_nodes);
-    printf("c tree-leaves %" PRIu64 "\n", run.stats.leaves);
-    printf("c logged-lemmas %" PRIu64 "\n", proof.lemmas);
-    printf("c proof-literals %" PRIu64 "\n", proof.literals);
-    printf("c failed-literals %" PRIu64 "\n", run.stats.failed_literals);
-    printf("c probes %" PRIu64 "\n", run.stats.probes);
-    printf("c propagations %" PRIu64 "\n", run.stats.propagations);
+    const char *stats = getenv("DPLL_STATS");
+    if (stats && stats[0] == '1') {
+        printf("c tree-nodes %" PRIu64 "\n", run.stats.nodes);
+        printf("c tree-inner-nodes %" PRIu64 "\n", run.stats.inner_nodes);
+        printf("c tree-leaves %" PRIu64 "\n", run.stats.leaves);
+        printf("c logged-lemmas %" PRIu64 "\n", proof.lemmas);
+        printf("c proof-literals %" PRIu64 "\n", proof.literals);
+        printf("c failed-literals %" PRIu64 "\n", run.stats.failed_literals);
+        printf("c probes %" PRIu64 "\n", run.stats.probes);
+        printf("c propagations %" PRIu64 "\n", run.stats.propagations);
+    }
     fflush(stdout);
     return run.sat ? 10 : 20;
 }

@@ -107,9 +107,7 @@ void formula_parse(const char *path, Formula *out) {
     for (int32_t v = 1; v <= max_var; v++)
         if (rank[v]) out->ext_var[rank[v] - 1] = v;
 
-    /* Fill clauses, dropping literals repeated within a clause. */
-    uint32_t *seen = calloc(2 * (size_t)nvars + 1, sizeof *seen);   /* clause number + 1 */
-    if (!seen) die(path, "out of memory");
+    /* Fill clauses, keeping repeated literals: the prototypes count each occurrence. */
     uint32_t c = 0, w = 0;
     out->start[0] = 0;
     for (size_t i = 0; i < toks.n; i++) {
@@ -118,14 +116,9 @@ void formula_parse(const char *path, Formula *out) {
             out->start[++c] = w;
         } else {
             uint32_t var = rank[abs(v)] - 1;
-            Lit l = v > 0 ? lit_pos(var) : lit_negative(var);
-            if (seen[l] != c + 1) {
-                seen[l] = c + 1;
-                out->lits[w++] = l;
-            }
+            out->lits[w++] = v > 0 ? lit_pos(var) : lit_negative(var);
         }
     }
-    free(seen);
     free(rank);
     free(toks.lits);
 }

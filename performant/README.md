@@ -31,49 +31,51 @@ The prototypes repeat those last three in each family. Here they're shared, so a
 
 ## Faithful to what
 
-`tests/differential.py` runs the Python prototypes alongside the C solvers on random and edge-case formulas:
+Every solver behaves exactly as its prototype. `tests/differential.py` runs the Python prototypes alongside the C
+solvers on random and edge-case formulas, including formulas with repeated literals and tautologies, and requires, for
+every solver:
 
-| | Must match the prototype |
-|---|---|
-| every solver | SAT/UNSAT, the model, the size of the search tree |
-| failed paths (all three) | the proof, byte for byte |
-| resolution refutation, no-up | the proof, byte for byte |
-| resolution refutation, up and up-fld | nothing further; the proof must verify (see below) |
+| Must match the prototype exactly |
+|---|
+| the proof, byte for byte |
+| stdout, except `c solve-time`: the verdict, the model, the skipped resolution rate |
+| the exit code and the size of the search tree |
 
 It also checks every UNSAT proof with `drat-trim`, the reported counts against the proof file, and the shape of the tree.
 
-### Where the C version differs
+The extra statistics (`c tree-nodes`, `c logged-lemmas`, ...) are only printed with `DPLL_STATS=1` in the environment,
+so by default the output has the prototype's lines and no others.
 
-1. **Resolution refutation with unit propagation can write different clauses.** Unit propagation has one fixed point,
-   so watched literals assign the same literals and find conflicts in the same cases, and the tree is the same. But they can
-   pick a different clause as a literal's reason, or as the conflict, and `analyze` starts from those. The proofs stay valid
-   and come out about the same size. Matching the prototype's choice would mean its repeated scan, which is what this avoids.
+### What that takes
 
-2. **`up` extends the parent's assignment**, where the prototype propagates each node from its decisions. The tree is the
-   same; this is one more source of the differences in point 1. (`up-fld` already carries the trail down in the prototype.)
+- **Unit propagation replays the prototype's scan.** The prototype's `propagate` visits the clauses in order, in passes,
+  and which clause becomes a literal's reason, which conflict is found, and the order of the trail all follow from that
+  order; `analyze` follows the reasons. `propagate.c` gets the same result without rescanning: two watched literals
+  notice when a clause becomes unit or falsified, and the clause is queued for the visit the prototype would make next
+  (later in the same pass, or in the next one). See `propagate.h`.
+- **Repeated literals are kept.** In the prototypes `1 1` has two unassigned occurrences, so it isn't unit, and
+  `moms` counts a clause once however often a literal repeats in it.
+- **`up` propagates each node from its decisions**, as its prototype does, rather than extending the parent's
+  assignment: the reasons can depend on where propagation starts.
+- **`up-fld` resolution refutation builds the prototype's proof DAG.** Resolving on a failed literal's reason makes the
+  clause so far and the failed literal's refutation the parents of the resolvent. Like `linearize_resolution_proof_tree`,
+  the export doesn't remember what it wrote, so a refutation used by several nodes is written once for each.
 
-3. **`up-fld` runs lookahead, which the prototype doesn't yet.** The prototype has `preselect`, `moms`, `lookahead` and failed paths'
-   `failed_literal`, but its `search()` doesn't call `lookahead()`, and its resolution refutation logger has no
-   `failed_literal`. Here `search()` calls it, as the prototype's functions intend, and resolution refutation implements the
-   planned design: a failed literal's clause comes from `analyze`, becomes the reason for its negation, and is a dependency of
-   any clause derived through it, so the proof is a DAG. The test wires the prototype's own functions together in the same way to
-   compare against. When the prototype gets its own wiring, this should be revisited against it.
+Variables are renamed to their rank among those that occur, internally; the order is unchanged, and the output uses the
+original names.
 
-4. **Repeated literals in a clause are removed when parsing.** The prototypes count `1 1` as two unassigned literals, so it
-   isn't unit there, and the tree can differ on such formulas. The answers can't, and the test checks that. The benchmark's random formulas
-   have no repeats.
-
-5. **Variables are renamed to their rank** among those that occur, internally. The output uses the original names.
-
-### Other changes in how the work is done, not in the results
+### Changes in how the work is done, not in the results
 
 - `no-up` watches one literal in each clause, where the prototype rescans the clauses at every node. Every clause
-  falsified at a node is on the watch list of the literal just falsified, so taking the lowest numbered one gives the clause the
-  prototype's scan finds.
-- `moms` scans the clauses once per pass of `lookahead` instead of once per variable, and skips weights in a pass that will be repeated.
-  The assignment doesn't change within a pass that keeps its weights, so the weights are the same.
+  falsified at a node is on the watch list of the literal just falsified, so taking the lowest numbered one gives the
+  clause the prototype's scan finds.
+- `up-fld` keeps one trail and undoes it, where the prototype copies `trail` and `reason` down the recursion and into
+  each probe.
+- `moms` scans the clauses once per pass of `lookahead` instead of once per variable, and skips weights in a pass that
+  will be repeated. The assignment doesn't change within a pass that keeps its weights, so the weights are the same.
 - Failed paths streams lemmas as they're derived, in the same order the prototype stores them.
-- When an inductive step reuses one child, the other child's subtree is recycled at once, so memory follows the live proof.
+- When an inductive step reuses one child, the other child's subtree is recycled at once, so memory follows the live
+  proof.
 
 ## Testing
 

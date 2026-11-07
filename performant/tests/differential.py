@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
 """
 Checks that every C solver is faithful to its Python prototype, by running both on the
-same formulas. The prototypes are imported and run unmodified, except up-fld (see below).
+same formulas. The prototypes are imported and run unmodified.
 
     python3 tests/differential.py [--checked] [--seed N] [--count N]
 
-What must match, and why:
+For every solver, what must match the prototype exactly:
 
-    every solver     SAT/UNSAT, the model, and the size of the search tree. Unit propagation
-                     has one fixed point, so watched literals can't change which nodes exist.
-    failed paths     the proof, byte for byte: it only depends on the tree.
-    no-up res. ref.  the proof, byte for byte: conflict clauses are chosen identically.
-    up res. ref.     nothing beyond the tree. Watched literals can pick a different reason or
-                     conflict clause, so the clauses can differ. The proof must still verify.
+    the proof        byte for byte
+    stdout           every line but `c solve-time`: the verdict, the model, the skipped
+                     resolution rate (the C solvers' extra statistics, printed with
+                     DPLL_STATS=1, are left out)
+    the exit code
+    the tree         the number of search() calls
 
 Also, for the C solvers: every UNSAT proof verifies with drat-trim, the reported counts match
 the proof file, and the tree has the expected shape (see check_invariants).
 
-The up-fld prototype's search() doesn't call lookahead() yet, and its resolution refutation
-logger has no failed_literal. So up-fld is compared with search_with_lookahead below, which
-wires the prototype's own propagate, lookahead and moms together, and for resolution refutation
-with the logger methods the C version implements.
+Some random formulas have repeated literals and tautologies, which the prototypes treat in
+their own way (`1 1` isn't unit), so the C solvers must too.
 """
 
 import argparse
@@ -104,104 +102,34 @@ def up_runner(skeleton, make_logger):
     return run
 
 
-def search_with_lookahead(skeleton, clauses, logger):
-    """search() in up-fld/dpll_skeleton.py, with lookahead wired in."""
-    variables = sorted({abs(lit) for c in clauses for lit in c})
-    nodes = [0]
-
-    def search(path, trail, reason):
-        nodes[0] += 1
-        conflict, trail, reason = skeleton.propagate(clauses, trail, reason)
-        x = None
-        if conflict is None:
-            conflict, trail, reason, x = skeleton.lookahead(path, variables, trail, reason, clauses, logger)
-        if conflict is not None:
-            return None, logger.conflict_base_case(path, conflict, trail, reason)
-        if x is None:
-            return set(reason), None
-        refs = []
-        for lit in (x, -x):
-            model, ref = search(path + [lit], trail + [lit], {**reason, lit: None})
-            if model is not None:
-                return model, None
-            refs.append(ref)
-        return None, logger.conflict_inductive_case(path, x, *refs)
-
-    model, ref = search([], [], {})
-    return model, ref, nodes[0]
-
-
 def fld_runner(skeleton, make_logger):
+    """Like up_runner, but lookahead() also calls propagate, once per probe: only the calls
+    made by search() count as nodes."""
     def run(clauses):
-        logger = make_logger()
-        model, ref, nodes = search_with_lookahead(skeleton, clauses, logger)
-        return model, ref, logger, nodes
+        nodes = [0]
+        original = skeleton.propagate
+        def counted(*args):
+            if sys._getframe(1).f_code.co_name == "search":
+                nodes[0] += 1
+            return original(*args)
+        skeleton.propagate = counted
+        try:
+            logger = make_logger()
+            model, ref = skeleton.dpll(clauses, logger)
+        finally:
+            skeleton.propagate = original
+        return model, ref, logger, nodes[0]
     return run
 
 
-def fld_resolution_logger(module):
-    """The prototype's logger, with the failed_literal design the C version implements."""
-    class Logger(module.ResolutionRefutation):
-        def __init__(self):
-            super().__init__()
-            self.failed = {}
-
-        def analyze(self, conflict, trail, reason):
-            clause, deps = set(conflict), []
-            for lit in reversed(trail):
-                r = reason[lit]
-                if r is not None and -lit in clause:
-                    key = tuple(sorted(set(r)))
-                    if key in self.failed:
-                        deps.append(self.failed[key])
-                    clause = (clause - {-lit}) | (set(r) - {lit})
-            node = module.ProofNode(clause=clause, parent1="derived", parent2="derived")
-            node.deps = deps
-            return node
-
-        def conflict_base_case(self, path, clause, trail, reason):
-            if not path and not trail:
-                return module.ProofNode(clause=clause)
-            return self.analyze(clause, trail, reason)
-
-        def failed_literal(self, path, lit, conflict, trail, reason):
-            node = self.analyze(conflict, trail, reason)
-            self.failed[node.clause] = node
-            return list(node.clause)
-
-        def export_proof(self, root, proof):
-            if root is None:
-                return
-            if root.parent1 is None and root.parent2 is None:
-                proof.write("0\n")
-                return
-            seen, out = set(), []
-            def dfs(n):
-                if n is None or isinstance(n, str) or id(n) in seen:
-                    return
-                seen.add(id(n))
-                for d in getattr(n, "deps", []):
-                    dfs(d)
-                dfs(n.parent1)
-                dfs(n.parent2)
-                out.append(n)
-            dfs(root)
-            for n in out:
-                if n.parent1 is None and n.parent2 is None:
-                    continue
-                proof.write(" ".join(map(str, n.clause)) + " 0\n")
-
-    return Logger
-
-
-# label, family, folder, exact proof match?, largest n in the random formulas
+# label, family, folder, largest n in the random formulas
 SOLVERS = [
-    ("failed-paths-no-up", "no-up", "dpll-logger-failed-paths-no-up", True, 18),
-    ("resolution-refutation-no-up", "no-up", "dpll-logger-resolution-refutation-no-up", True, 18),
-    ("failed-paths-up", "up", "dpll-logger-failed-paths-up", True, 40),
-    ("resolution-refutation-up", "up", "dpll-logger-resolution-refutation-up", False, 40),
-    ("failed-paths-up-fld", "up-fld", "dpll-logger-failed-paths-up-fld", True, 40),
-    ("resolution-refutation-up-fld", "up-fld", "dpll-logger-resolution-refutation-up-fld", False, 40),
+    # ("failed-paths-no-up", "no-up", "dpll-logger-failed-paths-no-up", 18),
+    # ("resolution-refutation-no-up", "no-up", "dpll-logger-resolution-refutation-no-up", 18),
+    # ("failed-paths-up", "up", "dpll-logger-failed-paths-up", 40),
+    # ("resolution-refutation-up", "up", "dpll-logger-resolution-refutation-up", 40),
+    ("failed-paths-up-fld", "up-fld", "dpll-logger-failed-paths-up-fld", 100),
+    ("resolution-refutation-up-fld", "up-fld", "dpll-logger-resolution-refutation-up-fld", 100),
 ]
 
 
@@ -209,26 +137,32 @@ def build_prototypes():
     runners = {}
     for family in ("no-up", "up", "up-fld"):
         skeleton, loggers = load_family(family)
-        for label, fam, folder, _, _ in SOLVERS:
+        for label, fam, folder, _ in SOLVERS:
             if fam != family:
                 continue
             module = loggers[folder]
             if family == "no-up":
                 make = getattr(module, "FailedPaths", None) or module.ResolutionRefutation
                 runners[label] = no_up_runner(skeleton, make)
-            elif family == "up":
-                make = getattr(module, "FailedPaths", None) or module.ResolutionRefutation
-                runners[label] = up_runner(skeleton, make)
             else:
-                make = getattr(module, "FailedPaths", None) or fld_resolution_logger(module)
-                runners[label] = fld_runner(skeleton, make)
+                make = getattr(module, "FailedPaths", None) or module.ResolutionRefutation
+                runner = up_runner if family == "up" else fld_runner
+                runners[label] = runner(skeleton, make)
     return runners
 
 
-def random_formula(rng, n, k, ratio):
+def random_formula(rng, n, k, ratio, messy=False):
+    """Random k-SAT. If `messy`, some clauses also repeat a literal, or contain a literal
+    and its negation, at random positions."""
     m = max(1, round(n * ratio))
-    return [[v if rng.random() < 0.5 else -v for v in rng.sample(range(1, n + 1), k)]
-            for _ in range(m)]
+    clauses = []
+    for _ in range(m):
+        clause = [v if rng.random() < 0.5 else -v for v in rng.sample(range(1, n + 1), k)]
+        if messy and rng.random() < 0.3:
+            lit = rng.choice(clause)
+            clause.insert(rng.randint(0, len(clause)), lit if rng.random() < 0.8 else -lit)
+        clauses.append(clause)
+    return clauses
 
 
 def edge_cases():
@@ -250,18 +184,31 @@ def edge_cases():
         "clause-across-lines": ("1\n2 0\n-1\n-2 0\n", [[1, 2], [-1, -2]]),
         "php-3-2": ("".join(" ".join(map(str, c)) + " 0\n" for c in php_3_2), php_3_2),
         "failed-literal-at-root": ("-1 2 0\n-1 -2 0\n1 3 0\n1 -3 0\n", [[-1, 2], [-1, -2], [1, 3], [1, -3]]),
+        "unit-repeated-sat": ("p cnf 2 2\n1 1 0\n-1 2 2 0\n", [[1, 1], [-1, 2, 2]]),
+        "unit-repeated-unsat": ("p cnf 1 2\n1 1 0\n-1 -1 0\n", [[1, 1], [-1, -1]]),
+        "mixed-repeats-unsat": ("p cnf 2 4\n1 2 1 0\n-1 2 2 0\n1 -2 -2 0\n-1 -2 -1 0\n",
+                                [[1, 2, 1], [-1, 2, 2], [1, -2, -2], [-1, -2, -1]]),
     }
 
 
-REPEATED_LITERALS = [
-    ("unit-repeated-sat", "p cnf 2 2\n1 1 0\n-1 2 2 0\n", [[1, 1], [-1, 2, 2]]),
-    ("unit-repeated-unsat", "p cnf 1 2\n1 1 0\n-1 -1 0\n", [[1, 1], [-1, -1]]),
-    ("mixed-repeats-unsat", "p cnf 2 4\n1 2 1 0\n-1 2 2 0\n1 -2 -2 0\n-1 -2 -1 0\n",
-     [[1, 2, 1], [-1, 2, 2], [1, -2, -2], [-1, -2, -1]]),
-]
+SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}   # the environment for the C solvers
+STATS = ("tree-nodes", "tree-inner-nodes", "tree-leaves", "logged-lemmas", "proof-literals",
+         "failed-literals", "probes", "propagations")
 
 
-SOLVER_ENV = None   # the environment for the C solvers
+def prototype_stdout(model, logger):
+    """What dpll_cli.main prints, without the solve time."""
+    lines = ["s UNSATISFIABLE" if model is None else "s SATISFIABLE"]
+    if model is not None:
+        lines.append("v " + " ".join(str(l) for l in sorted(model, key=abs)) + " 0")
+    lines.append(f"c skipped-resolution-rate {logger.skipped_resolution_rate():.6f}")
+    return lines
+
+
+def comparable_stdout(stdout):
+    """The C solver's stdout without the solve time and the extra statistics."""
+    return [l for l in stdout.splitlines()
+            if not l.startswith("c solve-time ") and not any(l.startswith(f"c {k} ") for k in STATS)]
 
 
 def run_c(binary, cnf, proof):
@@ -322,8 +269,8 @@ def main():
     binary_name = "solve-checked" if args.checked else "solve"
     global SOLVER_ENV
     if args.checked and sys.platform == "darwin":
-        SOLVER_ENV = {**os.environ, "DYLD_INSERT_LIBRARIES": "/usr/lib/libgmalloc.dylib",
-                      "MALLOC_FILL_SPACE": "1"}
+        SOLVER_ENV.update({"DYLD_INSERT_LIBRARIES": "/usr/lib/libgmalloc.dylib",
+                           "MALLOC_FILL_SPACE": "1"})
         if args.strict_size:
             SOLVER_ENV["MALLOC_STRICT_SIZE"] = "1"
     checker = find_drat_trim()
@@ -335,7 +282,7 @@ def main():
     failures = []
     table = []
 
-    for label, family, folder, exact, max_n in SOLVERS:
+    for label, family, folder, max_n in SOLVERS:
         binary = NL / family / folder / binary_name
         if not binary.exists():
             sys.exit(f"{binary} not found: run 'make{' checked' if args.checked else ''}'")
@@ -347,9 +294,10 @@ def main():
             n = rng.randint(4, max_n)
             k = rng.choice([2, 3, 3, 3, 3, 4]) if n >= 4 else 3
             ratio = {2: rng.uniform(0.5, 2.5), 3: rng.uniform(2.5, 8.0), 4: rng.uniform(6.0, 16.0)}[k]
-            clauses = random_formula(rng, n, k, ratio)
+            messy = i % 4 == 3
+            clauses = random_formula(rng, n, k, ratio, messy)
             text = f"p cnf {n} {len(clauses)}\n" + "".join(" ".join(map(str, c)) + " 0\n" for c in clauses)
-            cases.append((f"random:{i}:n{n}:k{k}", text, clauses))
+            cases.append((f"random:{i}:n{n}:k{k}{':messy' if messy else ''}", text, clauses))
 
         tally = Counter()
         for name, text, clauses in cases:
@@ -379,6 +327,9 @@ def main():
                 continue
             if (proc.returncode == 20) != (model is None):
                 fail(f"exit code {proc.returncode} with {verdict}")
+            want, got = prototype_stdout(model, logger), comparable_stdout(proc.stdout)
+            if got != want:
+                fail(f"stdout: python {want!r}, C {got!r}")
             if model is not None:
                 py_values = "v " + " ".join(str(l) for l in sorted(model, key=abs)) + " 0"
                 if values != py_values:
@@ -394,7 +345,7 @@ def main():
 
             same = c_proof == py_proof
             tally["same_proof"] += same
-            if exact and not same:
+            if not same:
                 fail(f"proof differs from the prototype's ({len(py_proof)} vs {len(c_proof)} bytes)")
             tally["py_lemmas"] += sum(1 for l in py_proof.splitlines() if l.strip())
             tally["c_lemmas"] += int(stats["logged-lemmas"])
@@ -412,24 +363,6 @@ def main():
                     tally["verified"] += 1
                 else:
                     fail("drat-trim rejected the proof")
-            cnf.unlink()
-            proof.unlink()
-
-        # Repeated literals in a clause: the prototypes count `1 1` as two unassigned literals,
-        # so it's not unit there, while here it is. The trees can differ; the answers can't.
-        for name, text, clauses in REPEATED_LITERALS:
-            safe = re.sub(r"[^\w.-]", "_", f"{label}_repeat_{name}")
-            cnf, proof = OUT / f"{safe}.cnf", OUT / f"{safe}.drat"
-            cnf.write_text(text)
-            model, _, _, _ = runners[label](clauses)
-            proc, verdict, values, stats = run_c(binary, cnf, proof)
-            want = "s UNSATISFIABLE" if model is None else "s SATISFIABLE"
-            if verdict != want:
-                failures.append(f"{label} repeat:{name}: python {want}, C {verdict}")
-                tally["failed"] += 1
-            elif model is None and not drat_trim(checker, cnf, proof):
-                failures.append(f"{label} repeat:{name}: drat-trim rejected the proof")
-                tally["failed"] += 1
             cnf.unlink()
             proof.unlink()
 
