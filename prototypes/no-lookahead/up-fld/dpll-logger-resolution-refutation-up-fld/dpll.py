@@ -76,6 +76,7 @@ def analyze(logger, conflict, trail, reason):
             if isinstance(R, UnitProp):
                 C = ProofNode(clause=resolvent, parent1=C.parent1, parent2=C.parent2, derived=True)
             elif isinstance(R, FailedLit):
+                # reason_clause(R) was not derived by unit prop, and so it needs a proof
                 C = ProofNode(clause=resolvent, parent1=C, parent2=R.refutation, derived=True)
             else: 
                 raise TypeError(f"not a propagation reason: {R!r}")
