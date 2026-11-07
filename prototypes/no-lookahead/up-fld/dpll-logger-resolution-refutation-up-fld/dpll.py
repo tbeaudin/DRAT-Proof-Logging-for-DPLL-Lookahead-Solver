@@ -35,32 +35,54 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
+from proof_logger import FailedLit, ProofLogger, UnitProp
 
 
 class ProofNode:
     """Represents a node in the resolution proof tree."""
-    def __init__(self, clause, parent1=None, parent2=None, pivot=None):
+    def __init__(self, clause, parent1=None, parent2=None, pivot=None, derived=False):
         self.clause = tuple(sorted(set(clause)))
+        # True if the clause was derived by resolution, False if it is a clause of the formula.
+        # Not implied by the parents: analyze drops the formula clauses it resolves with.
+        self.derived = derived
         self.parent1 = parent1
         self.parent2 = parent2
         self.pivot = pivot
 
 
-def analyze(conflict, trail, reason):
+def reason_clause(r):
+    """The clause behind a non-decision Reason: the formula clause for UnitProp, or
+    the clause of the failed literal's ProofNode for FailedLit."""
+    if isinstance(r, UnitProp):
+        return r.clause
+    if isinstance(r, FailedLit):
+        return r.refutation.clause
+    raise TypeError(f"not a propagation reason: {r!r}")
+
+
+def analyze(logger, conflict, trail, reason):
     """Resolve the conflict clause with the reasons of propagated literals, latest
     first, until only negated decisions remain. The result C has C | tau empty.
 
     Each step is a resolution on a propagated variable; the final clause is RUP
     (it is derived by trivial resolution from G), so only it needs logging.
     """
-    C = set(conflict)
+    C = ProofNode(clause=conflict)
     for lit in reversed(trail):
-        if reason[lit] is not None and -lit in C:
-            C = (C - {-lit}) | (set(reason[lit]) - {lit})
-    return ProofNode(clause=C, parent1="derived", parent2="derived")
+        R = reason[lit]
+        C_view = logger.view_refutation_clause(C)
+        if R is not None and -lit in C_view:
+            resolvent = (set(C_view) - {-lit}) | (set(reason_clause(R)) - {lit})
+            if isinstance(R, UnitProp):
+                C = ProofNode(clause=resolvent, parent1=C.parent1, parent2=C.parent2, derived=True)
+            elif isinstance(R, FailedLit):
+                C = ProofNode(clause=resolvent, parent1=C, parent2=R.refutation, derived=True)
+            else: 
+                raise TypeError(f"not a propagation reason: {R!r}")
+    return C
 
 
-class ResolutionRefutation:
+class ResolutionRefutation(ProofLogger):
     """
     A ProofLogger (see ../proof_logger.py) that builds a resolution proof tree.
     The refutation of a branch tau is a ProofNode whose clause C is derived from G by resolution, with C | tau the
@@ -75,7 +97,7 @@ class ResolutionRefutation:
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not path:
             return ProofNode(clause=clause)
-        return analyze(clause, trail, reason)
+        return analyze(self, clause, trail, reason)
 
     def conflict_inductive_case(self, path, p, node_pos, node_neg):
         self.inductive_calls += 1
@@ -90,7 +112,15 @@ class ResolutionRefutation:
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
-        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, pivot=p)
+        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, pivot=p, derived=True)
+
+    def failed_literal(self, path, lit, conflict, trail, reason):
+        return self.conflict_base_case(path + [lit], conflict, trail, reason)
+
+    def view_refutation_clause(self, refutation):
+        if refutation is None:
+            raise ValueError("cannot view clause of an empty refutation")
+        return refutation.clause
 
     def export_proof(self, proof_root, proof_file):
         """
@@ -101,7 +131,7 @@ class ResolutionRefutation:
             return
 
         # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
-        if proof_root.parent1 is None and proof_root.parent2 is None:
+        if not proof_root.derived:
             proof_file.write("0\n")
             return
 
@@ -109,7 +139,7 @@ class ResolutionRefutation:
 
         for node in nodes:
             # Input leaves are already in the CNF formula; DRAT only records derived steps
-            if node.parent1 is None and node.parent2 is None:
+            if not node.derived:
                 continue
 
             # Format clause as space-separated literals terminated by 0
@@ -125,7 +155,7 @@ def linearize_resolution_proof_tree(root_node):
     order = []
 
     def dfs(node):
-        if node is None or isinstance(node, str):
+        if node is None:
             return
         dfs(node.parent1)
         dfs(node.parent2)

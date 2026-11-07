@@ -18,10 +18,11 @@ Each logger's dpll.py implements the command line interface (see
 
 import os
 import sys
+from typing import Callable
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dpll_cli
-from proof_logger import ProofLogger
+from proof_logger import FailedLit, ProofLogger, UnitProp
 
 sys.setrecursionlimit(100000)
 
@@ -32,7 +33,7 @@ def propagate(clauses, trail, reason):
     Returns (conflict, trail, reason):
       conflict  a clause of `clauses` falsified by the propagated assignment, or None
       trail     true literals in the order they were assigned
-      reason    literal -> clause that forced it (None for decisions)
+      reason    literal -> Reason (see proof_logger): None for decisions, UnitProp(clause) if forced
     """
     reason = dict(reason)
     trail = list(trail)
@@ -46,7 +47,7 @@ def propagate(clauses, trail, reason):
             if not unassigned:
                 return clause, trail, reason  # all literals false: conflict
             if len(unassigned) == 1:
-                reason[unassigned[0]] = clause
+                reason[unassigned[0]] = UnitProp(clause)
                 trail.append(unassigned[0])
                 changed = True
     return None, trail, reason
@@ -77,7 +78,7 @@ def moms(clauses, trail, variable, trail_pos, trail_neg):
     return (pos + neg) * 2 ** MOMS_K + pos * neg
 
 
-def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristic=moms):
+def lookahead(path, variables, trail, reason, clauses, logger: ProofLogger, decision_heuristic=moms):
     """Failed literal detection, repeated until no literal fails, then choose a branching variable.
 
     `trail` and `reason` give the current assignment tau, already unit propagated without
@@ -85,16 +86,16 @@ def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristi
     variable that survives probing, given the trails of its two probes; the highest weight is
     branched on.
 
-    Returns (conflict, trail, reason, x):
-      conflict  a clause of `clauses` falsified after failed literals were assigned, or None
+    Returns (refutation, trail, reason, x):
+      refutation  a refutation of `clauses` under `path`, or None
       trail     tau extended by the failed literals and what they imply
-      reason    as in propagate; a failed literal's negation maps to the clause from the logger
+      reason    as in propagate; a failed literal's negation maps to FailedLit(refutation)
       x         the variable to branch on, or None if there was a conflict or nothing is left unassigned
     """
     changed = True
     while changed:
         changed = False
-        weights = {}  # rebuilt each pass: a failed literal makes earlier weights stale
+        weights: dict[int, int] = {}  # rebuilt each pass: a failed literal makes earlier weights stale
         for variable in preselect(clauses, variables, reason):
             if variable in reason or -variable in reason:
                 continue  # assigned by a failed literal earlier in this pass
@@ -103,16 +104,19 @@ def lookahead(path, variables, trail, reason, clauses, logger, decision_heuristi
                 conflict, probe_trail, probe_reason = propagate(clauses, trail + [lit], {**reason, lit: None})
                 if conflict is not None:
                     # lit failed, so -lit holds. If -lit also fails, this propagate finds the conflict.
-                    clause = logger.failed_literal(path, lit, conflict, probe_trail, probe_reason)
-                    conflict, trail, reason = propagate(clauses, trail + [-lit], {**reason, -lit: clause})
-                    if conflict is not None:
-                        return conflict, trail, reason, None
-                    changed = True
-                    break
+                    refutation = logger.failed_literal(path, lit, conflict, probe_trail, probe_reason)
+                    if -lit in logger.view_refutation_clause(refutation):
+                        conflict, trail, reason = propagate(clauses, trail + [-lit], {**reason, -lit: FailedLit(refutation)})
+                        if conflict is not None:
+                            return logger.conflict_base_case(path, conflict, trail, reason), trail, reason, None
+                        changed = True
+                        break
+                    else:
+                        return refutation, trail, reason, None
                 probes[lit] = probe_trail
             else:  # neither polarity failed
                 weights[variable] = decision_heuristic(clauses, trail, variable, probes[variable], probes[-variable])
-    x = max(weights, key=weights.get, default=None)
+    x = max(weights, key=lambda v: weights[v], default=None)
     return None, trail, reason, x
 
 
@@ -127,7 +131,11 @@ def dpll(clauses, logger: ProofLogger):
         free = [v for v in variables if v not in reason and -v not in reason]
         if not free:
             return set(reason), None  # every variable set, no clause falsified: SAT
-        x = free[0]
+        refutation, trail, reason, x = lookahead(path, free, trail, reason, clauses, logger)
+        if refutation is not None:
+            return None, refutation
+        if x is None:
+            return set(reason), None
         refs = []
         for lit in (x, -x):
             # path holds only the decisions, since the loggers shouldn't log literals implied by unit prop.
@@ -141,5 +149,5 @@ def dpll(clauses, logger: ProofLogger):
     return search([], [], {})
 
 
-def main(make_logger):
+def main(make_logger: Callable[[], ProofLogger]):
     dpll_cli.main(dpll, make_logger)

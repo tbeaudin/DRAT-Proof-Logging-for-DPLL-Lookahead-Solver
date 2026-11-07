@@ -44,9 +44,10 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
+from proof_logger import ProofLogger
 
 
-class FailedPaths:
+class FailedPaths(ProofLogger):
     """A ProofLogger (see ../proof_logger.py) that logs the root, each failed path
     that was tried first at its parent, and each failed literal."""
 
@@ -73,6 +74,9 @@ class FailedPaths:
         lemma = [-l for l in path] + [-lit]
         self.lemmas.append(lemma)
         return lemma
+
+    def view_refutation_clause(self, refutation):
+        return refutation
 
     def export_proof(self, refutation, proof):
         for lemma in self.lemmas:

@@ -371,7 +371,7 @@ def main():
                    help="logger folder, path or name (repeatable; default: all found)")
     p.add_argument("--list", action="store_true", help="list the loggers found and exit")
     p.add_argument("-k", type=int, default=3, help="literals per clause")
-    p.add_argument("-n", type=int, nargs="+", default=[10],
+    p.add_argument("-n", type=int, nargs="+", default=[10, 20, 30],
                    help="numbers of variables to sweep")
     p.add_argument("--per-ratio", type=int, default=10, help="formulas generated at each ratio")
     p.add_argument("--steps", type=int, default=10,
