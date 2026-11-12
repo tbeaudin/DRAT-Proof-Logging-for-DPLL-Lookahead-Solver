@@ -3,29 +3,34 @@
 Random k-SAT benchmark for any set of DPLL loggers.
 
 Every logger is solved on the SAME generated formulas, so their proofs can be
-compared instance by instance. For each number of variables n, the sweep starts
-at a clause/variable ratio far from the satisfiability threshold (easy) and
-steps toward it. A logger drops out of an (n, side) sweep once too many of its
-runs at a ratio time out; the sweep continues while any logger is still active.
+compared instance by instance. For each clause width k and number of variables
+n, the sweep starts at a clause/variable ratio far from the satisfiability
+threshold (easy) and steps toward it. A logger drops out of a (k, n, side) sweep
+once too many of its runs at a ratio time out; the sweep continues while any
+logger is still active.
 
     UNSAT side (default)   ratio starts at start_factor x threshold, moves down
     SAT side               ratio starts at sat_start x threshold, moves up
 
-Logger interface (any language). A logger is a folder under prototypes/ that
-contains either dpll.py (run with python3) or an executable named `solve`:
+Which loggers (default: the C solvers in performant/ of the up-fld family, the ones
+with failed literal detection; the others are too slow for the default sizes):
+    --impl c | python | both    C solvers (performant/), Python prototypes, or both
+    --families F [F ...]        families to run: up-fld (default), up, no-up, or all
+    --solver NAME | PATH | LABEL=PATH   pick loggers explicitly (repeatable)
+
+Logger interface (any language). A logger is a folder containing either an
+executable named `solve` or dpll.py (run with python3):
 
     <entry> FORMULA.cnf PROOF.drat
     stdout: "s SATISFIABLE" + "v ... 0" lines, or "s UNSATISFIABLE"
             optional "c solve-time <seconds>" (otherwise wall time is used)
             optional "c skipped-resolution-rate <fraction>"
+            optional, printed by the C solvers with DPLL_STATS=1 (set here):
+            "c tree-nodes <n>", "c failed-literals <n>", "c logged-lemmas <n>",
+            "c proof-literals <n>"
 
-Choosing loggers (--solver, repeatable; default: every logger found):
-    --solver dpll-logger-failed-paths-up           by folder name
-    --solver prototypes/no-lookahead/up/my-logger  by path
-    --solver fp=prototypes/no-lookahead/up/...     with a custom label
-
-Output, by default in <common parent of the loggers>/benchmarks/<run>/
-(e.g. prototypes/no-lookahead/benchmarks/ for no-lookahead loggers):
+Output, by default in <folder holding the logger families>/benchmarks/<run>/:
+performant/no-lookahead/benchmarks/ for the C solvers, whichever families run.
 
     cnf/<id>.cnf                    every generated formula (shared)
     proofs/<label>/<id>.drat        each logger's proof for each UNSAT formula
@@ -34,8 +39,8 @@ Output, by default in <common parent of the loggers>/benchmarks/<run>/
 
 Analyse with:  python benchmark/visualize-benchmarks.py <run folder>
 
-The same --seed and sizes always generate the same formulas, so separate runs
-with different loggers are still comparable formula by formula.
+The same --seed, k and sizes always generate the same formulas, so separate
+runs with different loggers are still comparable formula by formula.
 """
 
 import argparse
@@ -44,9 +49,12 @@ import json
 import os
 import random
 import re
+import shutil
+import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -55,14 +63,24 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 PROTOTYPES = REPO / "prototypes"
+PERFORMANT = REPO / "performant"
 
 # Satisfiability thresholds (clauses per variable) for random k-SAT, n -> infinity.
 THRESHOLDS = {2: 1.0, 3: 4.267, 4: 9.931, 5: 21.117, 6: 43.37, 7: 87.79}
 
+# Default sizes, for every k. A logger that gets too slow at some n (more than
+# --max-timeout-frac of its runs time out) drops out of that sweep, so the larger
+# sizes only cost time for the loggers that can still finish them.
+DEFAULT_N = [50, 100, 150, 200, 250]
+
+# Families run by default (--families); a logger named with --solver always runs.
+FAMILIES = ["no-up", "up", "up-fld"]
+DEFAULT_FAMILIES = ["up-fld"]
+
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",
-    "solver", "status", "time_s", "wall_s",
-    "logged_lemmas", "proof_lemmas", "proof_literals", "skipped_resolution_rate", "note",
+    "solver", "status", "time_s", "wall_s", "tree_nodes", "failed_literals",
+    "logged_lemmas", "proof_literals", "skipped_resolution_rate", "note",
 ]
 
 
@@ -80,14 +98,17 @@ def entry_point(folder):
     return None
 
 
-def discover_loggers():
-    """Every folder under prototypes/ (up to three levels down) with an entry point."""
+def discover_loggers(impl, families=None):
+    """Logger folders for `impl` ("c", "python" or "both"), up to three levels down."""
+    roots = {"c": [PERFORMANT], "python": [PROTOTYPES], "both": [PERFORMANT, PROTOTYPES]}[impl]
     found = []
-    for d in (sorted(PROTOTYPES.glob("*/*/*")) + sorted(PROTOTYPES.glob("*/*"))
-              + sorted(PROTOTYPES.glob("*"))):
-        if (d.is_dir() and "benchmarks" not in d.relative_to(PROTOTYPES).parts
-                and entry_point(d)):
-            found.append(d.resolve())
+    for root in roots:
+        for d in sorted(root.glob("*/*/*")) + sorted(root.glob("*/*")) + sorted(root.glob("*")):
+            parts = d.relative_to(root).parts
+            if (d.is_dir() and "benchmarks" not in parts and "tests" not in parts
+                    and entry_point(d)
+                    and (families is None or d.parent.name in families)):
+                found.append(d.resolve())
     return list(dict.fromkeys(found))
 
 
@@ -95,35 +116,43 @@ def short_label(folder):
     return re.sub(r"^dpll-logger-", "", folder.name)
 
 
-def resolve_loggers(specs):
+def resolve_loggers(specs, impl, families):
     """Turn --solver arguments into an ordered list of (label, folder, command)."""
-    available = discover_loggers()
+    available = discover_loggers(impl)  # a named logger is always allowed
+    defaults = discover_loggers(impl, None if "all" in families else families)
     chosen = []  # (label or None, folder)
-    for spec in specs or [str(p) for p in available]:
+    for spec in specs or [str(p) for p in defaults]:
         label, _, target = spec.rpartition("=") if "=" in spec else (None, "", spec)
         path = Path(target)
         candidates = [path, Path.cwd() / path, REPO / path]
         folder = next((c.resolve() for c in candidates if c.exists()), None)
-        if folder is None:  # a bare folder name like dpll-logger-failed-paths
-            matches = [a for a in available if a.name == target or short_label(a) == target]
+        if folder is None:  # a bare name like failed-paths-up, or py-failed-paths-up with --impl both
+            def names(a):
+                prefix = "py-" if impl == "both" and PROTOTYPES in a.parents else ""
+                return {prefix + a.name, prefix + short_label(a)}
+            matches = [a for a in available if target in names(a)]
             if len(matches) > 1:
                 sys.exit(f"--solver {target} is ambiguous: "
                          + ", ".join(str(m.relative_to(REPO)) for m in matches))
             folder = matches[0] if matches else None
         if folder is None:
-            names = ", ".join(a.name for a in available) or "none found"
-            sys.exit(f"--solver {target}: no such logger (available: {names})")
+            names = ", ".join(short_label(a) for a in available) or "none found"
+            sys.exit(f"--solver {target}: no such logger for --impl {impl} (available: {names})")
         if folder.is_file():
             folder = folder.parent
         if not entry_point(folder):
-            sys.exit(f"{folder} has neither dpll.py nor an executable 'solve'")
+            sys.exit(f"{folder} has neither an executable 'solve' nor dpll.py")
         chosen.append((label, folder))
 
     if not chosen:
-        sys.exit(f"no loggers found under {PROTOTYPES}")
+        hint = " (run 'make' in performant/ first)" if impl in ("c", "both") else ""
+        sys.exit(f"no loggers found for --impl {impl}{hint}")
 
-    # Labels: short folder names, prefixed by their family if two would clash.
-    shorts = [short_label(f) for _, f in chosen]
+    # Labels: short folder names. Python prototypes run next to C solvers get a
+    # py- prefix; any other clash is resolved with the family name.
+    mixed = any(PERFORMANT in f.parents for _, f in chosen)
+    shorts = [("py-" if mixed and PROTOTYPES in f.parents else "") + short_label(f)
+              for _, f in chosen]
     loggers = []
     for (label, folder), short in zip(chosen, shorts):
         if not label:
@@ -178,6 +207,9 @@ def ratio_schedule(threshold, side, steps, start_factor, sat_start, stop_factor)
 
 _TIME_RE = re.compile(r"^c solve-time\s+([0-9.eE+-]+)", re.M)
 _SKIPPED_RE = re.compile(r"^c skipped-resolution-rate\s+([0-9.eE+-]+)", re.M)
+_COUNT_RE = re.compile(r"^c ([a-z-]+)\s+([0-9]+)$", re.M)
+_COUNTS = {"tree-nodes": "tree_nodes", "failed-literals": "failed_literals"}
+SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}  # the C solvers' extra counts
 
 
 def proof_size(path):
@@ -201,31 +233,53 @@ def check_model(clauses, stdout):
     return all(any(l in true for l in c) for c in clauses)
 
 
-def run_logger(command, cnf_path, proof_path, timeout, clauses):
-    """Solve one formula with one logger. Returns a dict of result columns."""
+def run_logger(command, cnf_path, proof_path, timeout, clauses, max_proof_mb):
+    """Solve one formula with one logger. Returns a dict of result columns.
+
+    time_s is the logger's own solve time (c solve-time), wall_s the whole process
+    (startup, parsing, writing the proof). A proof over max_proof_mb stops the run
+    (status PROOF_LIMIT, treated like a timeout): the C solvers write fast enough to
+    fill a disk well within the timeout."""
+    # `ulimit -f` makes the kernel stop the run (SIGXFSZ) if the proof gets too big. It counts in
+    # blocks of 512 bytes here; a shell that counts in 1024 would only make the limit looser.
+    limited = ["/bin/sh", "-c", 'ulimit -f "$0"; exec "$@"', str(int(max_proof_mb * 2048))]
     start = time.perf_counter()
     try:
-        proc = subprocess.run(command + [str(cnf_path), str(proof_path)],
-                              capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(limited + command + [str(cnf_path), str(proof_path)],
+                              capture_output=True, text=True, timeout=timeout, env=SOLVER_ENV)
     except subprocess.TimeoutExpired:
         proof_path.unlink(missing_ok=True)
         return {"status": "TIMEOUT", "time_s": timeout, "wall_s": timeout}
     wall = time.perf_counter() - start
+    # A write that crosses the limit fails with EFBIG; a later one would raise the signal.
+    if (proc.returncode in (-signal.SIGXFSZ, 128 + signal.SIGXFSZ)
+            or "File too large" in proc.stderr):
+        proof_path.unlink(missing_ok=True)
+        return {"status": "PROOF_LIMIT", "time_s": round(wall, 6), "wall_s": round(wall, 6),
+                "note": f"proof over {max_proof_mb} MB"}
 
     out = proc.stdout
     verdict = next((l for l in out.splitlines() if l.startswith("s ")), "")
     mt = _TIME_RE.search(out)
-    secs = float(mt.group(1)) if mt else wall
-    row = {"time_s": round(secs, 6), "wall_s": round(wall, 6)}
+    row = {"time_s": round(float(mt.group(1)) if mt else wall, 6), "wall_s": round(wall, 6)}
     ms = _SKIPPED_RE.search(out)
     if ms:
         row["skipped_resolution_rate"] = float(ms.group(1))
+    reported = dict(_COUNT_RE.findall(out))
+    for name, column in _COUNTS.items():
+        if name in reported:
+            row[column] = int(reported[name])
 
-    logged = proof_size(proof_path) if proof_path.exists() else (None, None)
-    row["logged_lemmas"] = logged[0]
+    if not proof_path.exists():
+        logged = (None, None)
+    elif "logged-lemmas" in reported and "proof-literals" in reported:
+        logged = (int(reported["logged-lemmas"]), int(reported["proof-literals"]))
+    else:
+        logged = proof_size(proof_path)
+    row["logged_lemmas"], row["proof_literals"] = logged
 
     if verdict == "s UNSATISFIABLE":
-        row.update(status="UNSAT", proof_lemmas=logged[0], proof_literals=logged[1])
+        row["status"] = "UNSAT"
         if logged[0] is None:
             row["note"] = "no proof file"
     elif verdict == "s SATISFIABLE":
@@ -244,19 +298,103 @@ def run_logger(command, cnf_path, proof_path, timeout, clauses):
 # Sweep
 # --------------------------------------------------------------------------
 
+class Progress:
+    """A one-line progress bar, redrawn in place on the terminal.
+
+    It is drawn only when stdout is a terminal, on stdout itself: the bar and the
+    output lines must share one stream, or a line that arrives late (say, through
+    a pipe) lands at the end of a redrawn bar. say() prints a normal output line:
+    it clears the bar first and flushes, so lines appear as they happen, and also
+    appends the line to `log` if given (run-benchmarks.sh saves its log that way
+    rather than through tee, so the bar stays out of the log).
+
+    The bar counts finished (k, n, side) sweeps, plus the share of ratios done in
+    the current one. A sweep whose loggers all drop out early counts as done.
+    It redraws every second, so the clock keeps going while a formula is slow."""
+
+    def __init__(self, sweeps, log=None):
+        self.sweeps, self.done = sweeps, 0
+        self.start = time.monotonic()
+        self.tty = sys.stdout if sys.stdout.isatty() else None
+        self.log = open(log, "a") if log else None
+        self.where = ""
+        self.state = None  # the arguments of the last show()
+        self.lock = threading.Lock()
+        if self.tty:
+            threading.Thread(target=self._tick, daemon=True).start()
+
+    def _tick(self):
+        while True:
+            time.sleep(1)
+            with self.lock:
+                if self.state:
+                    self._draw(*self.state)
+
+    def say(self, *args, **kwargs):
+        with self.lock:
+            self._clear()
+            print(*args, **kwargs, flush=True)
+            if self.log:
+                print(*args, **kwargs, file=self.log, flush=True)
+
+    def clear(self):
+        with self.lock:
+            self.state = None
+            self._clear()
+
+    def _clear(self):
+        if self.tty:
+            self.tty.write("\r\033[K")
+            self.tty.flush()
+
+    def show(self, step, steps, label, finished, total):
+        if not self.tty:
+            return
+        with self.lock:
+            self.state = (step, steps, label, finished, total)
+            self._draw(*self.state)
+
+    def _draw(self, step, steps, label, finished, total):
+        frac = (self.done + step / steps) / self.sweeps
+        width = 24
+        bar = "#" * int(frac * width) + "-" * (width - int(frac * width))
+        secs = int(time.monotonic() - self.start)
+        line = (f"[{bar}] {100 * frac:3.0f}%  sweep {self.done + 1}/{self.sweeps} ({self.where})"
+                f"  ratio {step + 1}/{steps}  {label} {finished}/{total}"
+                f"  {secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}")
+        cols = shutil.get_terminal_size((120, 20)).columns
+        self.tty.write("\r\033[K" + line[:cols - 1])
+        self.tty.flush()
+
+
 def default_out(loggers):
-    parents = [str(folder.parent) for _, folder, _ in loggers]
-    return Path(os.path.commonpath(parents)) / "benchmarks"
+    """<folder holding the logger families>/benchmarks, whichever families run: e.g.
+    performant/no-lookahead/benchmarks for the C solvers (logger folders sit at
+    <that folder>/<family>/<logger>). C and Python loggers together: the common parent."""
+    roots = [str(folder.parent.parent) for _, folder, _ in loggers]
+    return Path(os.path.commonpath(roots)) / "benchmarks"
+
+
+def sizes_for(args):
+    """k -> the numbers of variables to sweep."""
+    out = {}
+    for k in args.k:
+        out[k] = [n for n in args.n if n >= k] or sys.exit(f"k={k} needs n >= {k}")
+    return out
 
 
 def sweep(args):
-    threshold = args.threshold or THRESHOLDS.get(args.k)
-    if threshold is None:
-        sys.exit(f"no known threshold for k={args.k}; pass --threshold")
-    loggers = resolve_loggers(args.solver)
+    if args.threshold is not None and len(args.k) > 1:
+        sys.exit("--threshold only makes sense with a single -k")
+    thresholds = {k: args.threshold or THRESHOLDS.get(k) for k in args.k}
+    missing = [k for k, t in thresholds.items() if t is None]
+    if missing:
+        sys.exit(f"no known threshold for k={missing}; pass --threshold")
+    sizes = sizes_for(args)
+    loggers = resolve_loggers(args.solver, args.impl, args.families)
     labels = [l for l, _, _ in loggers]
 
-    run = args.name or datetime.now().strftime(f"k{args.k}_%Y%m%d_%H%M%S")
+    run = args.name or datetime.now().strftime("run_%Y%m%d_%H%M%S")
     out = (Path(args.out) if args.out else default_out(loggers)) / run
     if out.exists():
         sys.exit(f"{out} already exists; pick another --name")
@@ -266,97 +404,129 @@ def sweep(args):
         (out / "proofs" / label).mkdir(parents=True)
 
     (out / "run.json").write_text(json.dumps({
-        "run": run, "k": args.k, "threshold": threshold, "n": args.n,
+        "run": run, "k": args.k, "thresholds": thresholds, "n": sizes,
         "per_ratio": args.per_ratio, "steps": args.steps, "side": args.side,
         "start_factor": args.start_factor, "sat_start": args.sat_start,
         "stop_factor": args.stop_factor, "timeout": args.timeout,
-        "max_timeout_frac": args.max_timeout_frac, "seed": args.seed, "jobs": args.jobs,
+        "max_timeout_frac": args.max_timeout_frac, "max_proof_mb": args.max_proof_mb,
+        "seed": args.seed, "jobs": args.jobs,
+        "impl": args.impl,
         "solvers": [{"label": l, "path": os.path.relpath(f, REPO), "command": c[-1]}
                     for l, f, c in loggers],
         "started": datetime.now().isoformat(timespec="seconds"),
     }, indent=2) + "\n")
 
-    schedule = ratio_schedule(threshold, args.side, args.steps,
-                              args.start_factor, args.sat_start, args.stop_factor)
-    rng = random.Random(args.seed)
     width = max(len(l) for l in labels)
-
+    sides = [s for s in ("unsat", "sat") if any(side == s for _, side in
+             ratio_schedule(1.0, args.side, args.steps, args.start_factor, args.sat_start,
+                            args.stop_factor))]
+    progress = Progress(sum(len(sizes[k]) for k in args.k) * len(sides), args.log)
+    print = progress.say  # every line flushed at once, below the progress bar
     print(f"run: {out}")
-    print(f"k={args.k}, threshold ~ {threshold}, n = {args.n}, "
-          f"{args.per_ratio} formulas per ratio, timeout {args.timeout}s")
+    print("k (threshold): n = " + "; ".join(f"{k} ({thresholds[k]}): {sizes[k]}" for k in args.k))
+    print(f"{args.per_ratio} formulas per ratio, {args.steps} ratios per side, "
+          f"timeout {args.timeout}s")
     print("loggers: " + ", ".join(f"{l} ({os.path.relpath(f, REPO)})" for l, f, _ in loggers))
 
     disagreements = 0
+    # (k, side) -> loggers that couldn't finish even the easiest ratio at some n:
+    # a larger n is only harder, so they sit out the rest of that k.
+    hopeless = {}
     with open(out / "results.csv", "w", newline="") as f, \
             ThreadPoolExecutor(max_workers=args.jobs) as pool:
         writer = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
         writer.writeheader()
 
-        for n in args.n:
-            for side in ("unsat", "sat"):
-                ratios = [r for r, s in schedule if s == side]
-                if not ratios:
-                    continue
-                active = list(loggers)
-                print(f"\n== n={n}, {side} side ==")
-                print(f"  {'ratio':>6} {'m':>5}  {'logger':<{width}}  {'SAT':>4} {'UNSAT':>5}"
-                      f" {'T/O':>4} {'ERR':>4}  {'median s':>9}  {'median lemmas':>13}")
-
-                for step, ratio in enumerate(ratios):
+        for k in args.k:
+            threshold = thresholds[k]
+            schedule = ratio_schedule(threshold, args.side, args.steps,
+                                      args.start_factor, args.sat_start, args.stop_factor)
+            rng = random.Random(f"{args.seed}:{k}")  # each k's formulas don't depend on the others
+            for n in sizes[k]:
+                for side in ("unsat", "sat"):
+                    ratios = [r for r, s in schedule if s == side]
+                    if not ratios:
+                        continue
+                    skip = hopeless.setdefault((k, side), set())
+                    active = [lg for lg in loggers if lg[0] not in skip]
+                    progress.where = f"k={k} n={n} {side}"
+                    print(f"\n== k={k}, n={n}, {side} side ==")
+                    if skip:
+                        print(f"  skipping (too hard at a smaller n): {', '.join(sorted(skip))}")
                     if not active:
-                        break
-                    m = max(1, round(ratio * n))
-                    instances = []
-                    for i in range(args.per_ratio):
-                        seed = rng.randrange(2**31)
-                        iid = f"k{args.k}_n{n}_{side}{step:02d}_m{m}_{i:03d}"
-                        clauses = random_k_sat(n, m, args.k, random.Random(seed))
-                        write_dimacs(cnf_dir / f"{iid}.cnf", clauses, n,
-                                     f"random {args.k}-SAT n={n} m={m} ratio={m / n:.3f} seed={seed}")
-                        instances.append((iid, seed, clauses))
+                        progress.done += 1
+                        continue
+                    print(f"  {'ratio':>6} {'m':>5}  {'logger':<{width}}  {'SAT':>4} {'UNSAT':>5}"
+                          f" {'T/O':>4} {'ERR':>4}  {'median s':>9}  {'median nodes':>12}"
+                          f"  {'median lemmas':>13}")
 
-                    base = {"k": args.k, "n": n, "m": m, "ratio": f"{m / n:.4f}",
-                            "distance": f"{m / n / threshold:.4f}", "side": side, "step": step}
-                    answers = {iid: {} for iid, _, _ in instances}
-                    still_active = []
-                    for label, folder, command in active:
-                        jobs = [(iid, seed, clauses, pool.submit(
-                                    run_logger, command, cnf_dir / f"{iid}.cnf",
-                                    out / "proofs" / label / f"{iid}.drat", args.timeout, clauses))
-                                for iid, seed, clauses in instances]
-                        counts = {"SAT": 0, "UNSAT": 0, "TIMEOUT": 0, "ERROR": 0}
-                        times, lemmas = [], []
-                        for iid, seed, clauses, fut in jobs:
-                            row = fut.result()
-                            counts[row["status"]] += 1
-                            if row["status"] in ("SAT", "UNSAT"):
-                                times.append(row["time_s"])
-                                answers[iid][label] = row["status"]
-                            if row["status"] == "UNSAT" and row.get("proof_lemmas") is not None:
-                                lemmas.append(row["proof_lemmas"])
-                            writer.writerow({**base, "id": iid, "seed": seed, "solver": label, **row})
-                        f.flush()
+                    for step, ratio in enumerate(ratios):
+                        if not active:
+                            break
+                        m = max(1, round(ratio * n))
+                        instances = []
+                        for i in range(args.per_ratio):
+                            seed = rng.randrange(2**31)
+                            iid = f"k{k}_n{n}_{side}{step:02d}_m{m}_{i:03d}"
+                            clauses = random_k_sat(n, m, k, random.Random(seed))
+                            write_dimacs(cnf_dir / f"{iid}.cnf", clauses, n,
+                                         f"random {k}-SAT n={n} m={m} ratio={m / n:.3f} seed={seed}")
+                            instances.append((iid, seed, clauses))
 
-                        mt = f"{statistics.median(times):.3f}" if times else "-"
-                        ml = f"{statistics.median(lemmas):g}" if lemmas else "-"
-                        print(f"  {m / n:6.2f} {m:5d}  {label:<{width}}  {counts['SAT']:4d} "
-                              f"{counts['UNSAT']:5d} {counts['TIMEOUT']:4d} {counts['ERROR']:4d}"
-                              f"  {mt:>9}  {ml:>13}")
+                        base = {"k": k, "n": n, "m": m, "ratio": f"{m / n:.4f}",
+                                "distance": f"{m / n / threshold:.4f}", "side": side, "step": step}
+                        answers = {iid: {} for iid, _, _ in instances}
+                        still_active = []
+                        for label, folder, command in active:
+                            jobs = [(iid, seed, pool.submit(
+                                        run_logger, command, cnf_dir / f"{iid}.cnf",
+                                        out / "proofs" / label / f"{iid}.drat", args.timeout, clauses,
+                                        args.max_proof_mb))
+                                    for iid, seed, clauses in instances]
+                            counts = {"SAT": 0, "UNSAT": 0, "TIMEOUT": 0, "PROOF_LIMIT": 0, "ERROR": 0}
+                            times, nodes, lemmas = [], [], []
+                            for done, (iid, seed, fut) in enumerate(jobs):
+                                progress.show(step, len(ratios), label, done, len(jobs))
+                                row = fut.result()
+                                counts[row["status"]] += 1
+                                if row["status"] in ("SAT", "UNSAT"):
+                                    times.append(row["time_s"])
+                                    answers[iid][label] = row["status"]
+                                    if row.get("tree_nodes") is not None:
+                                        nodes.append(row["tree_nodes"])
+                                if row["status"] == "UNSAT" and row.get("logged_lemmas") is not None:
+                                    lemmas.append(row["logged_lemmas"])
+                                writer.writerow({**base, "id": iid, "seed": seed, "solver": label,
+                                                 **row})
+                            f.flush()
 
-                        hard = counts["TIMEOUT"] + counts["ERROR"]
-                        if hard / args.per_ratio > args.max_timeout_frac:
-                            print(f"  {'':>12}  {label}: too hard ({hard}/{args.per_ratio} "
-                                  f"timed out or failed); dropping it for n={n}, {side} side")
-                        else:
-                            still_active.append((label, folder, command))
-                    active = still_active
+                            def med(xs, fmt):
+                                return format(statistics.median(xs), fmt) if xs else "-"
+                            print(f"  {m / n:6.2f} {m:5d}  {label:<{width}}  {counts['SAT']:4d} "
+                                  f"{counts['UNSAT']:5d} {counts['TIMEOUT'] + counts['PROOF_LIMIT']:4d} "
+                                  f"{counts['ERROR']:4d}"
+                                  f"  {med(times, '.3f'):>9}  {med(nodes, 'g'):>12}"
+                                  f"  {med(lemmas, 'g'):>13}")
 
-                    # Every logger that finished must agree on SAT vs UNSAT.
-                    for iid, by_label in answers.items():
-                        if len(set(by_label.values())) > 1:
-                            disagreements += 1
-                            print(f"  !! loggers disagree on {iid}: {by_label}")
+                            hard = counts["TIMEOUT"] + counts["PROOF_LIMIT"] + counts["ERROR"]
+                            if hard / args.per_ratio > args.max_timeout_frac:
+                                if step == 0:
+                                    skip.add(label)
+                                where = f"k={k}, n >= {n}" if step == 0 else f"k={k}, n={n}"
+                                print(f"  {'':>12}  {label}: too hard ({hard}/{args.per_ratio} "
+                                      f"timed out or failed); dropping it for {where}, {side} side")
+                            else:
+                                still_active.append((label, folder, command))
+                        active = still_active
 
+                        # Every logger that finished must agree on SAT vs UNSAT.
+                        for iid, by_label in answers.items():
+                            if len(set(by_label.values())) > 1:
+                                disagreements += 1
+                                print(f"  !! loggers disagree on {iid}: {by_label}")
+                    progress.done += 1
+
+    progress.clear()
     print(f"\nresults: {out / 'results.csv'}")
     if disagreements:
         print(f"WARNING: {disagreements} formulas got different SAT/UNSAT answers")
@@ -368,11 +538,15 @@ def main():
         description="Benchmark DPLL loggers on random k-SAT, sweeping toward the threshold.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("--solver", action="append", metavar="[LABEL=]LOGGER",
-                   help="logger folder, path or name (repeatable; default: all found)")
+                   help="logger folder, path or name (repeatable; default: all found for --impl)")
+    p.add_argument("--impl", choices=["c", "python", "both"], default="c",
+                   help="run the C solvers (performant/), the Python prototypes, or both")
+    p.add_argument("--families", nargs="+", choices=FAMILIES + ["all"], default=DEFAULT_FAMILIES,
+                   help="logger families to run (ignored for loggers named with --solver)")
     p.add_argument("--list", action="store_true", help="list the loggers found and exit")
-    p.add_argument("-k", type=int, default=3, help="literals per clause")
-    p.add_argument("-n", type=int, nargs="+", default=[10, 20, 30],
-                   help="numbers of variables to sweep")
+    p.add_argument("-k", type=int, nargs="+", default=[3], help="clause widths to sweep, one or more")
+    p.add_argument("-n", type=int, nargs="+", default=DEFAULT_N,
+                   help="numbers of variables, for every k")
     p.add_argument("--per-ratio", type=int, default=10, help="formulas generated at each ratio")
     p.add_argument("--steps", type=int, default=10,
                    help="ratios per side, from far to near the threshold")
@@ -385,21 +559,28 @@ def main():
     p.add_argument("--stop-factor", type=float, default=1.0,
                    help="closest approach: threshold*f (UNSAT) or threshold/f (SAT)")
     p.add_argument("--threshold", type=float, default=None,
-                   help="override the clause/variable threshold for k")
+                   help="override the clause/variable threshold (single -k only)")
     p.add_argument("--timeout", type=float, default=10.0, help="seconds allowed per formula")
     p.add_argument("--max-timeout-frac", type=float, default=0.5,
                    help="drop a logger once more than this fraction of its runs time out")
+    p.add_argument("--max-proof-mb", type=float, default=500,
+                   help="stop a run whose proof grows past this many MB (counted as a timeout)")
     p.add_argument("--jobs", type=int, default=1,
                    help="formulas solved in parallel (>1 is faster but adds timing noise)")
     p.add_argument("--seed", type=int, default=0, help="master random seed")
     p.add_argument("--out", default=None,
-                   help="output root (default: <common parent of the loggers>/benchmarks)")
+                   help="output root (default: performant/no-lookahead/benchmarks for the C solvers)")
     p.add_argument("--name", default=None, help="run folder name (default: timestamp)")
+    p.add_argument("--log", default=None,
+                   help="also append the output lines (not the progress bar) to this file")
     args = p.parse_args()
 
     if args.list:
-        for f in discover_loggers():
-            print(f"{short_label(f):<24} {os.path.relpath(f, REPO)}")
+        for impl in ("c", "python"):
+            for f in discover_loggers(impl):
+                slow = "" if f.parent.name in DEFAULT_FAMILIES else \
+                    f"  (only with --families {f.parent.name})"
+                print(f"{impl:<7} {short_label(f):<30} {os.path.relpath(f, REPO)}{slow}")
         return
     sweep(args)
 

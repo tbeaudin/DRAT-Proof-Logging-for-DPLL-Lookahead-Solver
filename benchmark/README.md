@@ -4,26 +4,89 @@ Compare DPLL loggers on random k-SAT formulas. Every logger is run on the same
 formulas, so proofs can be compared formula by formula.
 
 ```bash
-make                                              # build bin/drat-trim (repo root)
-benchmark/run-benchmarks.sh --list                # loggers found under prototypes/
-benchmark/run-benchmarks.sh                       # all loggers, default sweep
-benchmark/run-benchmarks.sh --solver failed-paths --solver first-uip -n 40 60 80
+benchmark/run-benchmarks.sh                       # C up-fld solvers, k = 3, verified with drat-trim
+benchmark/run-benchmarks.sh -k 3 4 5               # several clause widths
+benchmark/run-benchmarks.sh --families up up-fld  # also plain unit propagation (slow)
+benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
+benchmark/run-benchmarks.sh --solver failed-paths-up-fld --solver resolution-refutation-up-fld
+benchmark/run-benchmarks.sh --list                # loggers found
 ```
+
+`run-benchmarks.sh` builds drat-trim and the C solvers (`make`) first, so a run
+always measures the current code.
+
+While formulas are being solved, a progress bar on the terminal shows the
+current sweep (k, n, side), ratio, logger and formula, and the elapsed time:
+
+```
+[########----------------]  33%  sweep 2/6 (k=3 n=100 unsat)  ratio 4/10  resolution-refutation-up 6/10  0:02:13
+```
+
+It is drawn on the terminal only, so `logs/solve.log` holds just the result lines.
 
 | Script | Does |
 |---|---|
-| `random-k-sat.py` | generates formulas, sweeps the clause/variable ratio toward the threshold, runs each logger, records `results.csv` |
-| `visualize-benchmarks.py` | proof statistics, drat-trim verification, paired comparisons, plots |
-| `run-benchmarks.sh` | runs both, then saves logs, `run_info.txt` and a `.tar.gz` |
+| `random-k-sat.py` | generates formulas, sweeps the clause/variable ratio toward the threshold for each k and n, runs each logger, records `results.csv` |
+| `visualize-benchmarks.py` | drat-trim verification, summary, plots |
+| `run-benchmarks.sh` | builds, runs both, then saves logs, `run_info.txt` and a `.tar.gz` |
 
-Runs go to `<common parent of the loggers>/benchmarks/<run>/`. Use
+Runs go to `performant/no-lookahead/benchmarks/<run>/` for the C solvers, whichever
+families run (`prototypes/no-lookahead/benchmarks/` for the Python prototypes). Use
 `--out` to choose another location.
+
+## Which loggers
+
+| Option | Runs |
+|---|---|
+| default (`--impl c`) | the C solvers in `performant/` of the `up-fld` family (failed literal detection) |
+| `--impl python` | the Python prototypes in `prototypes/`, same family |
+| `--impl both` | both; the prototypes are labelled `py-<name>` |
+| `--families F ...` | the families to run: `up-fld` (default), `up`, `no-up`, or `all`. `up` and `no-up` are left out by default because they are too slow at the default sizes |
+| `--solver NAME` | only the named loggers (repeatable). A named logger always runs, whatever its family |
+
+## What is measured
+
+| Metric | Over | Source |
+|---|---|---|
+| solve time | SAT and UNSAT | `c solve-time` |
+| wall time | SAT and UNSAT | the whole process: startup, parsing, writing the proof |
+| search tree nodes | SAT and UNSAT | `c tree-nodes` (C solvers) |
+| failed literals | SAT and UNSAT | `c failed-literals` (C solvers; 0 without failed literal detection) |
+| skipped resolution rate | SAT and UNSAT | `c skipped-resolution-rate`: share of inner nodes whose refutation reused a child's instead of a new resolvent (resolution loggers; failed paths prints a placeholder 0 and isn't plotted) |
+| lemmas logged | UNSAT | the proof (or `c logged-lemmas`) |
+| proof size in literals | UNSAT | the proof (or `c proof-literals`) |
+| core lemmas | UNSAT | drat-trim: lemmas the checked proof needs |
+| lemmas removed | UNSAT | lemmas logged − core lemmas |
+| share removed | UNSAT | lemmas removed / lemmas logged |
+| verification time | UNSAT | drat-trim wall time |
+
+The C solvers print their counts when `DPLL_STATS=1` is set, and the benchmark
+sets it. The Python prototypes don't report tree nodes or failed literals, so
+those columns are empty for them.
+
+Every metric is plotted in `plots/<metric>.png`: one row of panels per k, one
+panel per n, one line per logger, with the median at each clause/variable ratio.
+Also `phase_transition.png` (P(UNSAT) per k and n), `cactus.png` (formulas
+solved within a time limit, per k) and `overview.png` (the headline metrics at
+the largest n of each k).
+
+## Sizes, timeouts and dropping out
+
+By default k = 3 (`-k 3 4 5` for several), swept at n = 50 100 150 200 250 (`-n`). Larger
+n quickly gets too hard for some loggers, which then drop out:
+
+- A logger drops out of a (k, n) sweep at the first ratio where more than
+  `--max-timeout-frac` of its runs time out (`--timeout`, 10 s by default).
+- If that happens already at the easiest ratio, it also skips every larger n
+  for that k, since those are only harder.
+- A run whose proof grows past `--max-proof-mb` (500 MB) is stopped and counted
+  as a timeout (status `PROOF_LIMIT`): the C solvers write proofs fast enough to
+  fill a disk well within the timeout.
 
 ## The logger interface
 
-A logger is a folder under `prototypes/<family>/` (or one level deeper, e.g.
-`prototypes/no-lookahead/up/`) containing **either**
-`dpll.py` (run with `python3`) **or** an executable named `solve`. It is called as
+A logger is a folder containing **either** an executable named `solve` **or**
+`dpll.py` (run with `python3`). It is called as
 
 ```
 <entry point> FORMULA.cnf PROOF.drat
@@ -36,35 +99,29 @@ and must print, in SAT competition format:
 | `s UNSATISFIABLE` | UNSAT; `PROOF.drat` holds a DRAT refutation ending in the empty clause |
 | `s SATISFIABLE` and `v ... 0` lines | SAT; the model is checked against the formula |
 | `c solve-time <seconds>` | optional; solving time excluding startup (otherwise wall time is used) |
-| `c skipped-resolution-rate <fraction>` | optional; share of inner search nodes whose refutation reused a child's instead of creating a new proof node (always 0 for failed paths) |
+| `c tree-nodes <n>`, `c failed-literals <n>` | optional |
 
 Exit codes 10 (SAT) and 20 (UNSAT) are conventional but not required. A proof
-written for a SAT formula is counted (as search effort) and then deleted.
+written for a SAT formula is deleted.
 
-Labels are the folder name without the `dpll-logger-` prefix. If two families
-have a logger with the same name, the family is added (`lookahead/first-uip`).
-Give your own label with `--solver label=path`.
+Labels are the folder name without the `dpll-logger-` prefix. Give your own
+label with `--solver label=path`.
 
 ## Analysing a run again
 
 ```bash
 python3 benchmark/visualize-benchmarks.py <run>                      # all loggers
 python3 benchmark/visualize-benchmarks.py <run> --verify             # + drat-trim
-python3 benchmark/visualize-benchmarks.py <run> --baseline first-uip
-python3 benchmark/visualize-benchmarks.py <run> --solvers failed-paths first-uip
+python3 benchmark/visualize-benchmarks.py <run> --solvers failed-paths-up-fld resolution-refutation-up-fld
 ```
 
 `--solvers` analyses a subset and writes to `<run>/subsets/<a>+<b>/`, so the
 full analysis is never overwritten.
 
-## Reading the comparisons
+drat-trim results are `VERIFIED`, `TIMEOUT` (ran out of checking time,
+`--check-timeout`) or `FAILED`. Only `FAILED` makes `run-benchmarks.sh` exit
+non-zero.
 
-`comparison.csv` and the `relative_*` plots pair each logger with the baseline
-on formulas both proved UNSAT. For each metric they give the geometric mean of
-the per-formula ratios (below 1 means smaller than the baseline) and
-wins / ties / losses. The `scatter_*` plots show the same pairs as one dot per
-formula; dots below the diagonal are formulas where that logger's proof is shorter.
-
-Medians and ratios cover finished formulas only. Near a logger's "too hard"
-point its hardest formulas time out and drop out, so check the timeout counts
-in `summary.csv` before comparing loggers there.
+Medians cover finished formulas only. Near a logger's "too hard" point its
+hardest formulas time out and drop out, so check the timeout counts in
+`summary.csv` before comparing loggers there.

@@ -6,22 +6,23 @@
 #   benchmark/run-benchmarks.sh [random-k-sat.py options]
 #
 # Examples:
-#   benchmark/run-benchmarks.sh                         # every logger found
-#   benchmark/run-benchmarks.sh --solver failed-paths --solver first-uip
-#   benchmark/run-benchmarks.sh --solver failed-paths -n 40 60 80 --timeout 30
-#   benchmark/run-benchmarks.sh --side both --name k3_both_sides
+#   benchmark/run-benchmarks.sh                         # C up-fld solvers, k = 3
+#   benchmark/run-benchmarks.sh -k 3 4 5                # several clause widths
+#   benchmark/run-benchmarks.sh --families up up-fld    # also plain unit propagation (slow)
+#   benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
+#   benchmark/run-benchmarks.sh --solver failed-paths-up-fld --solver resolution-refutation-up-fld
 #   benchmark/run-benchmarks.sh --list                  # show available loggers
+#
+# The C solvers and drat-trim are built first (make), so the run uses the current code.
 #
 # Env:
 #   DRAT_TRIM=/path/to/drat-trim   default <repo>/bin/drat-trim; if missing,
 #                                  proofs are measured but not checked
-#   BASELINE=<label>               logger the others are compared against
-#                                  (default: the first --solver)
 #   NO_ARCHIVE=1                   skip the .tar.gz
 #
-# Result (in <common parent of the loggers>/benchmarks/<run>/ unless --out):
+# Result (in performant/no-lookahead/benchmarks/<run>/ for the C solvers, unless --out):
 #   cnf/  proofs/<logger>/  results.csv  run.json      from random-k-sat.py
-#   metrics.csv  summary.csv  comparison.csv  plots/   from visualize-benchmarks.py
+#   metrics.csv  summary.csv  plots/                   from visualize-benchmarks.py
 #   logs/          console output of every step
 #   run_info.txt   command, git commits, versions, timings, verification counts
 #   ../<run>.tar.gz
@@ -51,6 +52,15 @@ if [[ -z "$RUN" ]]; then
     ARGS+=(--name "$RUN")
 fi
 
+# Build the C solvers and drat-trim, so the run measures the current code.
+if command -v make > /dev/null; then
+    make -s -C "$REPO" > /dev/null 2>&1 || echo "warning: could not build drat-trim (make at the repo root)"
+    if ! make -s -C "$REPO/performant" all; then
+        echo "building the C solvers failed (make -C performant)"
+        exit 1
+    fi
+fi
+
 # drat-trim is optional: without it the run still works, minus proof checking.
 DRAT_TRIM="${DRAT_TRIM:-$REPO/bin/drat-trim}"
 VERIFY=""   # a string, not an array: empty arrays break bash 3.2 (macOS) under set -u
@@ -61,8 +71,6 @@ else
     echo "warning: drat-trim not found at $DRAT_TRIM; proofs will not be checked"
     echo "         (run 'make' at the repo root, or set DRAT_TRIM)"
 fi
-BASELINE_ARG=""
-[[ -n "${BASELINE:-}" ]] && BASELINE_ARG="--baseline $BASELINE"
 
 started=$(date +%s)
 TMP_LOG="$(mktemp)"
@@ -71,7 +79,9 @@ trap 'rm -f "$TMP_LOG"' EXIT
 # ---- 1. generate and solve ---------------------------------------------------
 echo "== 1/3 generating formulas and running the loggers =="
 solve_status=0
-"$PYTHON" "$HERE/random-k-sat.py" "${ARGS[@]}" 2>&1 | tee "$TMP_LOG" || solve_status=$?
+# random-k-sat.py writes the log itself (--log), not through tee: its progress bar and
+# output lines then reach the terminal in order, and the bar stays out of the log.
+"$PYTHON" "$HERE/random-k-sat.py" "${ARGS[@]}" --log "$TMP_LOG" || solve_status=$?
 
 RUN_DIR="$(sed -n 's/^run: //p' "$TMP_LOG" | head -1)"
 if [[ -z "$RUN_DIR" || ! -f "$RUN_DIR/results.csv" ]]; then
@@ -84,9 +94,9 @@ cp "$TMP_LOG" "$RUN_DIR/logs/solve.log"
 
 # ---- 2. measure, verify, compare and plot ------------------------------------
 echo
-echo "== 2/3 measuring${VERIFY:+ and verifying} proofs, comparing, plotting =="
+echo "== 2/3 measuring${VERIFY:+ and verifying} proofs, plotting =="
 analyse_status=0
-"$PYTHON" "$HERE/visualize-benchmarks.py" "$RUN_DIR" $VERIFY $BASELINE_ARG \
+"$PYTHON" "$HERE/visualize-benchmarks.py" "$RUN_DIR" $VERIFY \
     2>&1 | tee "$RUN_DIR/logs/analyse.log" || analyse_status=$?
 analysed=$(date +%s)
 
@@ -115,6 +125,7 @@ count() { tr -d ' ' <<< "$1"; }   # macOS wc pads its numbers with spaces
     else
         echo "drat-trim:      not used"
     fi
+    echo "compiler:       $(${CC:-cc} --version 2>/dev/null | head -1)"
     echo "python:         $("$PYTHON" --version 2>&1)"
     echo "host:           $(uname -srm)"
     echo "solve time:     $((solved - started)) s"
