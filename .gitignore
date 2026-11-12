@@ -1,2 +1,4 @@
 # drat-trim build output
 bin/
+# benchmark runs mixing C solvers and Python prototypes
+/benchmarks/

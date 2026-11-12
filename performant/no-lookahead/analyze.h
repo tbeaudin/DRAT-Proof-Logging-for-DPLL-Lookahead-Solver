@@ -14,6 +14,11 @@ typedef struct Analyzer Analyzer;
 
 Analyzer *analyzer_new(const UpState *s);
 
+/* From now on, treat the negation of a failed literal (REASON_FAILED_LIT) as a decision: stop
+ * there instead of resolving with its refutation, so the clause keeps the failed literal. For
+ * the up-fld-alt logger, which resolves it away once, when the node that found it is refuted. */
+void analyzer_stop_at_failed_literals(Analyzer *a);
+
 /* Resolve the conflict clause with the reasons of propagated literals, latest first,
  * until only negated decisions remain.
  *

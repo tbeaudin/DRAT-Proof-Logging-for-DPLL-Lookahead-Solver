@@ -130,6 +130,7 @@ SOLVERS = [
     # ("resolution-refutation-up", "up", "dpll-logger-resolution-refutation-up", 40),
     ("failed-paths-up-fld", "up-fld", "dpll-logger-failed-paths-up-fld", 100),
     ("resolution-refutation-up-fld", "up-fld", "dpll-logger-resolution-refutation-up-fld", 100),
+    ("resolution-refutation-up-fld-alt", "up-fld", "dpll-logger-resolution-refutation-up-fld-alt", 100),
 ]
 
 

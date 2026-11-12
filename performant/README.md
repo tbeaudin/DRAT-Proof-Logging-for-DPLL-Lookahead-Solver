@@ -10,7 +10,8 @@ make test            # compare every solver with its Python prototype
 no-lookahead/up/dpll-logger-failed-paths-up/solve FORMULA.cnf PROOF.drat
 ```
 
-Benchmarks are described in [benchmark/README.md](benchmark/README.md).
+Benchmarks are described in [benchmark/README.md](../benchmark/README.md). They run these solvers by default
+(`benchmark/run-benchmarks.sh` builds them first) and read the `DPLL_STATS=1` counts below.
 
 ## Layout
 

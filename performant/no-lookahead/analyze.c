@@ -8,6 +8,7 @@ struct Analyzer {
     Lit *touched;        /* every literal ever added to C */
     uint32_t ntouched;
     int32_t *out;
+    bool stop_at_failed;   /* see analyzer_stop_at_failed_literals */
 };
 
 static void *checked(void *p) {
@@ -26,6 +27,8 @@ Analyzer *analyzer_new(const UpState *s) {
     a->out = checked(malloc(nl * sizeof *a->out));
     return a;
 }
+
+void analyzer_stop_at_failed_literals(Analyzer *a) { a->stop_at_failed = true; }
 
 static inline void add(Analyzer *a, Lit l) {
     if (!a->in_clause[l]) {
@@ -64,6 +67,7 @@ ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t confl
         uint32_t var = lit_var(lit);
         int32_t r = s->reason[var];
         if (r == REASON_DECISION || !a->in_clause[lit_neg(lit)]) continue;
+        if (r == REASON_FAILED_LIT && a->stop_at_failed) continue;
         if (r == REASON_FAILED_LIT) {
             /* ProofNode(resolvent, parent1=C, parent2=R.refutation). C is the conflict clause
              * itself if nothing was resolved yet: an input clause, which writes nothing,
