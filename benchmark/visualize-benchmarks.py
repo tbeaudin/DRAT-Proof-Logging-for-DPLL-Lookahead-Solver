@@ -20,6 +20,8 @@ one line per logger, the median at each clause/variable ratio)
     tree_nodes        DPLL search tree nodes                SAT and UNSAT   C solvers
     failed_literals   literals found by failed literal      SAT and UNSAT   C solvers
                       detection
+    hbr_clauses       clauses learned by hyper binary       SAT and UNSAT   C solvers,
+                      resolution                                            up-fld-hbr
     skipped_resolution  share of inner nodes whose refutation  SAT and UNSAT  resolution
                       reused a child's instead of a new                       loggers only
                       resolvent (failed paths prints a
@@ -62,6 +64,8 @@ METRICS = {
     "wall_time": ("wall_s", "Wall time (whole process)", "seconds", "finished", True),
     "tree_nodes": ("tree_nodes", "Search tree nodes", "nodes", "finished", True),
     "failed_literals": ("failed_literals", "Failed literals found", "literals", "finished", True),
+    "hbr_clauses": ("hbr_clauses", "Clauses learned by hyper binary resolution", "clauses",
+                    "finished", True),
     "skipped_resolution": ("skipped_resolution_rate",
                            "Inner nodes reusing a child's refutation",
                            "skipped / inductive steps", "finished", False),
@@ -75,7 +79,7 @@ METRICS = {
 }
 
 NUMERIC = ("k", "n", "m", "ratio", "distance", "step", "seed", "time_s", "wall_s", "tree_nodes",
-           "failed_literals", "logged_lemmas", "proof_literals", "skipped_resolution_rate")
+           "failed_literals", "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate")
 TIMED_OUT = ("TIMEOUT", "PROOF_LIMIT")  # PROOF_LIMIT: stopped for writing too large a proof
 
 

@@ -31,4 +31,11 @@ void analyzer_stop_at_failed_literals(Analyzer *a);
  * marks every result of analyze as derived: pass `always_derived`. */
 ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, bool always_derived);
 
+/* The same, starting from clause number `clause` and the first `trail_n` literals of the trail
+ * only: for a hyper binary resolvent (up-fld-hbr), the reason clause of the literal at
+ * trail[trail_n]. Every other literal of that clause was assigned before it, so the rest of
+ * the trail resolves nothing, and analyze over the whole trail gives the same node. */
+ProofNode *analyze_prefix(Analyzer *a, ProofTree *tree, const UpState *s, int32_t clause, uint32_t trail_n,
+                          bool always_derived);
+
 #endif

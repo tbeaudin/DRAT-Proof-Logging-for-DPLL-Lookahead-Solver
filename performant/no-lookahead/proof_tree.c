@@ -165,6 +165,8 @@ static void write_node(ProofNode *n, ProofWriter *proof) {
     pw_end(proof);
 }
 
+void pt_write(ProofNode *node, ProofWriter *proof) { write_node(node, proof); }
+
 void pt_export(ProofNode *root, ProofWriter *proof) {
     if (!root) return;   /* SAT: no refutation to write */
     if (root->kind == NODE_INPUT) {   /* the formula has the empty clause */

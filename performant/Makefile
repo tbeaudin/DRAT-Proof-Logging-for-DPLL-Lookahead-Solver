@@ -40,6 +40,8 @@ $(eval $(call LOGGER,up,dpll-logger-resolution-refutation-up,$(UP) $(TREE) $(NL)
 $(eval $(call LOGGER,up-fld,dpll-logger-failed-paths-up-fld,$(UP)))
 $(eval $(call LOGGER,up-fld,dpll-logger-resolution-refutation-up-fld,$(UP) $(TREE) $(NL)/analyze.c))
 $(eval $(call LOGGER,up-fld,dpll-logger-resolution-refutation-up-fld-alt,$(UP) $(TREE) $(NL)/analyze.c))
+$(eval $(call LOGGER,up-fld-hbr,dpll-logger-failed-paths-up-fld-hbr,$(UP)))
+$(eval $(call LOGGER,up-fld-hbr,dpll-logger-resolution-refutation-up-fld-alt-hbr,$(UP) $(TREE) $(NL)/analyze.c))
 
 all: $(SOLVERS)
 checked: $(CHECKED_SOLVERS)

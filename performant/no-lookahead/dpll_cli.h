@@ -19,6 +19,8 @@
  *              c probes <n>                        literals probed (0 without it)
  *              c propagations <n>                  literals assigned by unit propagation or
  *                                                  before it (0 without it)
+ *              c hbr-clauses <n>                   clauses learned by hyper binary resolution
+ *                                                  (0 without it)
  *     exit     10 = SAT, 20 = UNSAT
  *     PROOF    DRAT proof. Omit it to skip formatting and writing; counts are unaffected.
  */
@@ -38,6 +40,7 @@ typedef struct {
     uint64_t failed_literals;
     uint64_t probes;
     uint64_t propagations;
+    uint64_t hbr_clauses;      /* clauses learned by hyper binary resolution */
 } SearchStats;
 
 /* What every family's ProofLogger starts with: the calls the command line makes. */

@@ -4,7 +4,8 @@ Compare DPLL loggers on random k-SAT formulas. Every logger is run on the same
 formulas, so proofs can be compared formula by formula.
 
 ```bash
-benchmark/run-benchmarks.sh                       # C up-fld solvers, k = 3, verified with drat-trim
+benchmark/run-benchmarks.sh                       # C up-fld and up-fld-hbr solvers, k = 3, verified with drat-trim
+benchmark/run-benchmarks.sh --families up-fld     # without hyper binary resolution only
 benchmark/run-benchmarks.sh -k 3 4 5               # several clause widths
 benchmark/run-benchmarks.sh --families up up-fld  # also plain unit propagation (slow)
 benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
@@ -38,10 +39,10 @@ families run (`prototypes/no-lookahead/benchmarks/` for the Python prototypes). 
 
 | Option | Runs |
 |---|---|
-| default (`--impl c`) | the C solvers in `performant/` of the `up-fld` family (failed literal detection) |
+| default (`--impl c`) | the C solvers in `performant/` of the `up-fld` (failed literal detection) and `up-fld-hbr` (the same plus hyper binary resolution) families |
 | `--impl python` | the Python prototypes in `prototypes/`, same family |
 | `--impl both` | both; the prototypes are labelled `py-<name>` |
-| `--families F ...` | the families to run: `up-fld` (default), `up`, `no-up`, or `all`. `up` and `no-up` are left out by default because they are too slow at the default sizes |
+| `--families F ...` | the families to run: `up-fld` and `up-fld-hbr` (default), `up`, `no-up`, or `all`. `up` and `no-up` are left out by default because they are too slow at the default sizes |
 | `--solver NAME` | only the named loggers (repeatable). A named logger always runs, whatever its family |
 
 ## What is measured
@@ -52,6 +53,7 @@ families run (`prototypes/no-lookahead/benchmarks/` for the Python prototypes). 
 | wall time | SAT and UNSAT | the whole process: startup, parsing, writing the proof |
 | search tree nodes | SAT and UNSAT | `c tree-nodes` (C solvers) |
 | failed literals | SAT and UNSAT | `c failed-literals` (C solvers; 0 without failed literal detection) |
+| HBR clauses | SAT and UNSAT | `c hbr-clauses`: clauses learned by hyper binary resolution (C solvers; 0 outside `up-fld-hbr`, and not plotted then) |
 | skipped resolution rate | SAT and UNSAT | `c skipped-resolution-rate`: share of inner nodes whose refutation reused a child's instead of a new resolvent (resolution loggers; failed paths prints a placeholder 0 and isn't plotted) |
 | lemmas logged | UNSAT | the proof (or `c logged-lemmas`) |
 | proof size in literals | UNSAT | the proof (or `c proof-literals`) |

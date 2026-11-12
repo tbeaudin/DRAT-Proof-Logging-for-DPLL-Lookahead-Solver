@@ -26,9 +26,11 @@ void up_init(UpState *s, const Formula *f, SearchStats *stats) {
     memset(s, 0, sizeof *s);
     s->nvars = f->nvars;
     s->nclauses = f->nclauses;
+    s->nformula = f->nclauses;
     s->stats = stats;
     s->start = f->start;
     s->lits = f->lits;
+    s->clause_cap = f->nclauses;
     size_t nlits = f->start[f->nclauses];
     size_t nv = (size_t)f->nvars + 1;
     s->val = checked(calloc(2 * nv, sizeof *s->val));
@@ -41,6 +43,7 @@ void up_init(UpState *s, const Formula *f, SearchStats *stats) {
     s->initial = checked(malloc(((size_t)f->nclauses + 1) * sizeof *s->initial));
     s->wstart = checked(malloc(((size_t)f->nclauses + 1) * sizeof *s->wstart));
     s->wlits = checked(malloc((nlits + 1) * sizeof *s->wlits));
+    s->lits_cap = s->wlits_cap = (uint32_t)nlits;
     s->pass = 1;
     s->pos = -1;
     s->fresh = true;
@@ -80,6 +83,79 @@ void up_init(UpState *s, const Formula *f, SearchStats *stats) {
         } else if (len == 1) {   /* e.g. `1` or `1 1`: actionable once its literal is false */
             watch_push(&s->watches[s->wlits[b]], c, s->wlits[b]);
         }
+    }
+}
+
+/* ------------------------------------------------------------------ adding clauses */
+
+static void grow_clauses(UpState *s) {
+    uint32_t cap = s->clause_cap ? 2 * s->clause_cap : 16;
+    size_t n = (size_t)cap + 1;
+    if (!s->owns_clauses) {   /* copy the formula's arrays, which aren't ours to grow */
+        uint32_t *start = checked(malloc(n * sizeof *start));
+        memcpy(start, s->start, ((size_t)s->nclauses + 1) * sizeof *start);
+        s->start = start;
+        Lit *lits = checked(malloc(((size_t)s->lits_cap + 1) * sizeof *lits));
+        memcpy(lits, s->lits, (size_t)s->start[s->nclauses] * sizeof *lits);
+        s->lits = lits;
+        s->owns_clauses = true;
+    } else {
+        s->start = checked(realloc(s->start, n * sizeof *s->start));
+    }
+    s->wstart = checked(realloc(s->wstart, n * sizeof *s->wstart));
+    s->queue = checked(realloc(s->queue, n * sizeof *s->queue));
+    s->queued = checked(realloc(s->queued, n * sizeof *s->queued));
+    memset(s->queued + s->clause_cap + 1, 0, (size_t)(cap - s->clause_cap) * sizeof *s->queued);
+    s->clause_cap = cap;
+}
+
+uint32_t up_add_clause(UpState *s, const Lit *lits, uint32_t n, Lit w0, Lit w1) {
+    if (s->nclauses == s->clause_cap || !s->owns_clauses) grow_clauses(s);
+    uint32_t c = s->nclauses;
+    uint32_t b = s->start[c], wb = s->wstart[c];
+    if (b + n > s->lits_cap) {
+        while (b + n > s->lits_cap) s->lits_cap = 2 * s->lits_cap + 16;
+        s->lits = checked(realloc(s->lits, ((size_t)s->lits_cap + 1) * sizeof *s->lits));
+    }
+    if (wb + n > s->wlits_cap) {
+        while (wb + n > s->wlits_cap) s->wlits_cap = 2 * s->wlits_cap + 16;
+        s->wlits = checked(realloc(s->wlits, ((size_t)s->wlits_cap + 1) * sizeof *s->wlits));
+    }
+    memcpy(s->lits + b, lits, n * sizeof *lits);
+    s->start[c + 1] = b + n;
+    /* The distinct literals, the two watched ones first. */
+    Lit *w = s->wlits + wb;
+    uint32_t k = 0;
+    w[k++] = w0;
+    w[k++] = w1;
+    for (uint32_t i = 0; i < n; i++) {
+        bool seen = false;
+        for (uint32_t j = 0; j < k && !seen; j++) seen = w[j] == lits[i];
+        if (!seen) w[k++] = lits[i];
+    }
+    s->wstart[c + 1] = wb + k;
+    watch_push(&s->watches[w0], c, w1);
+    watch_push(&s->watches[w1], c, w0);
+    s->nclauses = c + 1;
+    return c;
+}
+
+static void unwatch(WatchList *wl, uint32_t c) {
+    for (uint32_t i = wl->n; i-- > 0;) {   /* added late, so most likely near the end */
+        if (wl->items[i].clause == c) {
+            memmove(wl->items + i, wl->items + i + 1, (wl->n - i - 1) * sizeof *wl->items);
+            wl->n--;
+            return;
+        }
+    }
+}
+
+void up_remove_clauses(UpState *s, uint32_t n) {
+    while (s->nclauses > n) {
+        uint32_t c = --s->nclauses;
+        /* Watched on its first two distinct literals, wherever the watches moved them. */
+        unwatch(&s->watches[s->wlits[s->wstart[c]]], c);
+        unwatch(&s->watches[s->wlits[s->wstart[c] + 1]], c);
     }
 }
 

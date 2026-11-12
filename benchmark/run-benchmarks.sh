@@ -6,7 +6,7 @@
 #   benchmark/run-benchmarks.sh [random-k-sat.py options]
 #
 # Examples:
-#   benchmark/run-benchmarks.sh                         # C up-fld solvers, k = 3
+#   benchmark/run-benchmarks.sh                         # C up-fld and up-fld-hbr solvers, k = 3
 #   benchmark/run-benchmarks.sh -k 3 4 5                # several clause widths
 #   benchmark/run-benchmarks.sh --families up up-fld    # also plain unit propagation (slow)
 #   benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30

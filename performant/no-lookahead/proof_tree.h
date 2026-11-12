@@ -48,6 +48,9 @@ ProofNode *pt_resolve(ProofTree *tree, ProofNode *pos, ProofNode *neg, int32_t p
 /* Recycle a node and its subtree, sparing shared nodes. */
 void pt_discard(ProofTree *tree, ProofNode *node);
 
+/* Write a derived node and its subtree, parents first, as pt_export does below the root. */
+void pt_write(ProofNode *node, ProofWriter *proof);
+
 /* linearize_resolution_proof_tree plus the writing loop of export_proof. */
 void pt_export(ProofNode *root, ProofWriter *proof);
 

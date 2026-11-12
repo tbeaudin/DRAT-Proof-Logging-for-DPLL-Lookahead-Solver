@@ -22,6 +22,10 @@
  *
  * Where the prototypes copy `trail` and `reason` down the recursion, this keeps one
  * trail and undoes it on the way back up. Watches need no repair when undoing.
+ *
+ * Clauses can be added after the formula's (up-fld-hbr: hyper binary resolvents), and removed
+ * again, last added first. The prototype's scan visits them after the formula's, in the order
+ * added, and so does the queue here, as their indices follow on.
  */
 #ifndef PROPAGATE_H
 #define PROPAGATE_H
@@ -48,8 +52,12 @@ typedef struct {
 
 typedef struct {
     uint32_t nvars, nclauses;
-    const uint32_t *start;     /* the formula's clauses, as in Formula, repeats included */
-    const Lit *lits;
+    uint32_t nformula;         /* the formula's clauses: the first nformula; then the added ones */
+    uint32_t *start;           /* the clauses, as in Formula, repeats included. The formula's own */
+    Lit *lits;                 /* arrays until a clause is added, then copies that grow */
+    bool owns_clauses;
+    uint32_t clause_cap;       /* room in start, wstart, queue, queued: clause_cap + 1 */
+    uint32_t lits_cap, wlits_cap;
     uint32_t *wstart;          /* clause -> its distinct literals, wlits[wstart[c] .. wstart[c + 1]) */
     Lit *wlits;                /* the first two of each clause are watched */
     uint32_t *initial;         /* clauses actionable under the empty assignment */
@@ -76,6 +84,15 @@ void up_assign(UpState *s, Lit l, int32_t reason);
 
 /* Returns the falsified clause the prototype's propagate returns, or NO_CONFLICT. */
 int32_t up_propagate(UpState *s);
+
+/* Add a clause after the others. `w0` and `w1` are two distinct literals of it, the only ones
+ * that may be unassigned or true: the clause is watched on them. No other literal may become
+ * unassigned while the clause is there, so it must be removed (up_remove_clauses) before the
+ * search backtracks past where they were assigned. Returns the clause's index. */
+uint32_t up_add_clause(UpState *s, const Lit *lits, uint32_t n, Lit w0, Lit w1);
+
+/* Remove the added clauses from index `n` on. Not during up_propagate. */
+void up_remove_clauses(UpState *s, uint32_t n);
 
 /* Back to the assignment that had `mark` literals. */
 static inline void up_undo(UpState *s, uint32_t mark) {

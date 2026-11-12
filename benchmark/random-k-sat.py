@@ -12,10 +12,11 @@ logger is still active.
     UNSAT side (default)   ratio starts at start_factor x threshold, moves down
     SAT side               ratio starts at sat_start x threshold, moves up
 
-Which loggers (default: the C solvers in performant/ of the up-fld family, the ones
-with failed literal detection; the others are too slow for the default sizes):
+Which loggers (default: the C solvers in performant/ of the up-fld and up-fld-hbr families,
+the ones with failed literal detection, without and with hyper binary resolution; the others
+are too slow for the default sizes):
     --impl c | python | both    C solvers (performant/), Python prototypes, or both
-    --families F [F ...]        families to run: up-fld (default), up, no-up, or all
+    --families F [F ...]        families to run: up-fld and up-fld-hbr (default), up, no-up, or all
     --solver NAME | PATH | LABEL=PATH   pick loggers explicitly (repeatable)
 
 Logger interface (any language). A logger is a folder containing either an
@@ -26,8 +27,8 @@ executable named `solve` or dpll.py (run with python3):
             optional "c solve-time <seconds>" (otherwise wall time is used)
             optional "c skipped-resolution-rate <fraction>"
             optional, printed by the C solvers with DPLL_STATS=1 (set here):
-            "c tree-nodes <n>", "c failed-literals <n>", "c logged-lemmas <n>",
-            "c proof-literals <n>"
+            "c tree-nodes <n>", "c failed-literals <n>", "c hbr-clauses <n>",
+            "c logged-lemmas <n>", "c proof-literals <n>"
 
 Output, by default in <folder holding the logger families>/benchmarks/<run>/:
 performant/no-lookahead/benchmarks/ for the C solvers, whichever families run.
@@ -74,13 +75,13 @@ THRESHOLDS = {2: 1.0, 3: 4.267, 4: 9.931, 5: 21.117, 6: 43.37, 7: 87.79}
 DEFAULT_N = [50, 100, 150, 200, 250]
 
 # Families run by default (--families); a logger named with --solver always runs.
-FAMILIES = ["no-up", "up", "up-fld"]
-DEFAULT_FAMILIES = ["up-fld"]
+FAMILIES = ["no-up", "up", "up-fld", "up-fld-hbr"]
+DEFAULT_FAMILIES = ["up-fld", "up-fld-hbr"]
 
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",
     "solver", "status", "time_s", "wall_s", "tree_nodes", "failed_literals",
-    "logged_lemmas", "proof_literals", "skipped_resolution_rate", "note",
+    "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate", "note",
 ]
 
 
@@ -208,7 +209,8 @@ def ratio_schedule(threshold, side, steps, start_factor, sat_start, stop_factor)
 _TIME_RE = re.compile(r"^c solve-time\s+([0-9.eE+-]+)", re.M)
 _SKIPPED_RE = re.compile(r"^c skipped-resolution-rate\s+([0-9.eE+-]+)", re.M)
 _COUNT_RE = re.compile(r"^c ([a-z-]+)\s+([0-9]+)$", re.M)
-_COUNTS = {"tree-nodes": "tree_nodes", "failed-literals": "failed_literals"}
+_COUNTS = {"tree-nodes": "tree_nodes", "failed-literals": "failed_literals",
+           "hbr-clauses": "hbr_clauses"}
 SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}  # the C solvers' extra counts
 
 

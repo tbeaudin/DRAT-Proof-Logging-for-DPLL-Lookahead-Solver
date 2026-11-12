@@ -57,12 +57,17 @@ static ProofNode *current(Analyzer *a, ProofTree *tree, NodeKind kind, ProofNode
 }
 
 ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, bool always_derived) {
+    return analyze_prefix(a, tree, s, conflict, s->trail_n, always_derived);
+}
+
+ProofNode *analyze_prefix(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, uint32_t trail_n,
+                          bool always_derived) {
     a->ntouched = 0;
     for (uint32_t i = s->start[conflict]; i < s->start[conflict + 1]; i++) add(a, s->lits[i]);
 
     bool resolved = false;                       /* C.derived in the prototype */
     ProofNode *parent1 = NULL, *parent2 = NULL;  /* C.parent1, C.parent2 */
-    for (uint32_t t = s->trail_n; t-- > 0;) {
+    for (uint32_t t = trail_n; t-- > 0;) {
         Lit lit = s->trail[t];
         uint32_t var = lit_var(lit);
         int32_t r = s->reason[var];

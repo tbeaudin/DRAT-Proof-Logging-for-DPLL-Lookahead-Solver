@@ -131,12 +131,14 @@ SOLVERS = [
     ("failed-paths-up-fld", "up-fld", "dpll-logger-failed-paths-up-fld", 100),
     ("resolution-refutation-up-fld", "up-fld", "dpll-logger-resolution-refutation-up-fld", 100),
     ("resolution-refutation-up-fld-alt", "up-fld", "dpll-logger-resolution-refutation-up-fld-alt", 100),
+    ("failed-paths-up-fld-hbr", "up-fld-hbr", "dpll-logger-failed-paths-up-fld-hbr", 100),
+    ("resolution-refutation-up-fld-alt-hbr", "up-fld-hbr", "dpll-logger-resolution-refutation-up-fld-alt-hbr", 100),
 ]
 
 
 def build_prototypes():
     runners = {}
-    for family in ("no-up", "up", "up-fld"):
+    for family in ("no-up", "up", "up-fld", "up-fld-hbr"):
         skeleton, loggers = load_family(family)
         for label, fam, folder, _ in SOLVERS:
             if fam != family:
@@ -194,7 +196,7 @@ def edge_cases():
 
 SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}   # the environment for the C solvers
 STATS = ("tree-nodes", "tree-inner-nodes", "tree-leaves", "logged-lemmas", "proof-literals",
-         "failed-literals", "probes", "propagations")
+         "failed-literals", "probes", "propagations", "hbr-clauses")
 
 
 def prototype_stdout(model, logger):
@@ -238,9 +240,12 @@ def check_invariants(label, verdict, stats, proof_text):
     if verdict == "s UNSATISFIABLE":
         if nodes != 2 * inner + 1 or leaves != inner + 1:   # a full binary tree
             problems.append(f"not a full binary tree: {nodes} nodes, {inner} inner, {leaves} leaves")
-        # failed paths: one lemma per first child, plus the root, plus each failed literal
-        if label.startswith("failed-paths") and lemmas != inner + 1 + failed:
-            problems.append(f"{lemmas} lemmas, expected {inner} inner + 1 + {failed} failed literals")
+        # failed paths: one lemma per first child, plus the root, plus each failed literal,
+        # plus each hyper binary resolvent
+        hbr = int(stats["hbr-clauses"])
+        if label.startswith("failed-paths") and lemmas != inner + 1 + failed + hbr:
+            problems.append(f"{lemmas} lemmas, expected {inner} inner + 1 + {failed} failed literals"
+                            f" + {hbr} hyper binary resolvents")
     return problems
 
 
@@ -368,7 +373,7 @@ def main():
             proof.unlink()
 
         table.append((label, tally))
-        print(f"{label:<30} {tally['formulas']:>4} formulas ({tally['unsat']} UNSAT, {tally['sat']} SAT)  "
+        print(f"{label:<36} {tally['formulas']:>4} formulas ({tally['unsat']} UNSAT, {tally['sat']} SAT)  "
               f"verified {tally['verified']}/{tally['unsat']}  "
               f"identical proofs {tally['same_proof']}/{tally['formulas']}  "
               f"lemmas python {tally['py_lemmas']} / C {tally['c_lemmas']}  "

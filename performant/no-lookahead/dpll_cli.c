@@ -91,6 +91,7 @@ int dpll_cli_main(int argc, char **argv, DpllFn dpll, MakeLoggerFn make_logger) 
         printf("c failed-literals %" PRIu64 "\n", run.stats.failed_literals);
         printf("c probes %" PRIu64 "\n", run.stats.probes);
         printf("c propagations %" PRIu64 "\n", run.stats.propagations);
+        printf("c hbr-clauses %" PRIu64 "\n", run.stats.hbr_clauses);
     }
     fflush(stdout);
     return run.sat ? 10 : 20;
