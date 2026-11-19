@@ -53,7 +53,9 @@ static ProofNode *node_alloc(ProofTree *t, uint32_t len) {
     n->parent1 = n->parent2 = NULL;
     n->len = len;
     n->kind = NODE_INPUT;
-    n->shared = false;
+    n->why = WHY_NONE;
+    n->depth = 0;
+    n->lit = 0;
     return n;
 }
 
@@ -147,19 +149,19 @@ ProofNode *pt_resolve(ProofTree *t, ProofNode *pos, ProofNode *neg, int32_t p) {
 }
 
 void pt_discard(ProofTree *t, ProofNode *n) {
-    if (!n || n->shared) return;
+    if (!n) return;
     pt_discard(t, n->parent1);
     pt_discard(t, n->parent2);
     node_free(t, n);
 }
 
-/* Post-order, as linearize_resolution_proof_tree, and like it without remembering what was
- * written: a node reached along two paths is written twice. */
+/* Post-order, as linearize_resolution_proof_tree. */
 static void write_node(ProofNode *n, ProofWriter *proof) {
     if (n == NULL) return;
     write_node(n->parent1, proof);
     write_node(n->parent2, proof);
-    if (n->kind == NODE_INPUT) return;   /* already in the formula */
+    if (n->kind != NODE_DERIVED) return;   /* in the formula already, or not needed */
+    pc_rr_node(proof, (Why)n->why, n->depth, n->lit);
     if (n->len == 0) pw_space(proof);
     for (uint32_t i = 0; i < n->len; i++) pw_dense(proof, n->lits[i]);
     pw_end(proof);
@@ -170,6 +172,7 @@ void pt_write(ProofNode *node, ProofWriter *proof) { write_node(node, proof); }
 void pt_export(ProofNode *root, ProofWriter *proof) {
     if (!root) return;   /* SAT: no refutation to write */
     if (root->kind == NODE_INPUT) {   /* the formula has the empty clause */
+        pc_rr_empty_clause(proof);
         pw_end(proof);
         return;
     }

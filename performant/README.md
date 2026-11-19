@@ -24,8 +24,8 @@ that interface.
 | `<family>/dpll_skeleton.py` | `<family>/dpll_skeleton.c` |
 | `<family>/proof_logger.py` | `<family>/proof_logger.h`: a struct of function pointers, the counterpart of the `Protocol` |
 | `<family>/<logger>/dpll.py` | `<family>/<logger>/dpll.c` |
-| `ProofNode`, the export code | `no-lookahead/proof_tree.{h,c}`, shared by the three resolution loggers |
-| `analyze` | `no-lookahead/analyze.{h,c}`, shared by the two with unit propagation |
+| `ProofNode`, the export code | `no-lookahead/proof_tree.{h,c}`, shared by the four resolution loggers |
+| `analyze` | `no-lookahead/analyze.{h,c}`, shared by the three with unit propagation |
 | `propagate` | `no-lookahead/propagate.{h,c}`, shared by `up` and `up-fld` |
 
 The prototypes repeat those last three in each family. Here they're shared, so a fix can't miss a copy.
@@ -58,12 +58,19 @@ so by default the output has the prototype's lines and no others.
   `moms` counts a clause once however often a literal repeats in it.
 - **`up` propagates each node from its decisions**, as its prototype does, rather than extending the parent's
   assignment: the reasons can depend on where propagation starts.
-- **`up-fld` resolution refutation builds the prototype's proof DAG.** Resolving on a failed literal's reason makes the
-  clause so far and the failed literal's refutation the parents of the resolvent. Like `linearize_resolution_proof_tree`,
-  the export doesn't remember what it wrote, so a refutation used by several nodes is written once for each.
 
 Variables are renamed to their rank among those that occur, internally; the order is unchanged, and the output uses the
 original names.
+
+### Comments in the proofs
+
+Every proof starts with a `c` line naming the logger, and every lemma follows a `c` line saying where in the search
+tree it comes from and why it was logged (`proof_comments.{h,c}`, the counterpart of
+`prototypes/no-lookahead/proof_comments.py`, with the same text). drat-trim skips comments. The failed paths loggers
+show the node's whole path of decisions and, at a conflict, the clause falsified. The resolution loggers write at the end
+from the proof tree, whose nodes keep only the depth and one literal, so their comments give those. Comments aren't
+counted in `logged-lemmas` or `proof-literals`, and `differential.py` and the benchmarks skip them when they count, but
+they do add to a proof's size on disk, including against the benchmark's proof size limit.
 
 ### Changes in how the work is done, not in the results
 

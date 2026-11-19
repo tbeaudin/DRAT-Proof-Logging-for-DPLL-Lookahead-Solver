@@ -215,11 +215,11 @@ SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}  # the C solvers' extra counts
 
 
 def proof_size(path):
-    """(lemmas, literals) in a DRAT proof, ignoring deletion lines."""
+    """(lemmas, literals) in a DRAT proof, ignoring deletion and comment lines."""
     lemmas = literals = 0
     with open(path) as f:
         for line in f:
-            if line.startswith("d") or not line.strip():
+            if line.startswith(("d", "c")) or not line.strip():
                 continue
             lemmas += 1
             literals += len(line.split()) - 1
@@ -449,6 +449,9 @@ def sweep(args):
                     ratios = [r for r, s in schedule if s == side]
                     if not ratios:
                         continue
+                    # Every seed of the sweep, drawn up front in step order, so the formulas
+                    # of later sweeps don't depend on when loggers drop out of this one.
+                    seeds = [[rng.randrange(2**31) for _ in range(args.per_ratio)] for _ in ratios]
                     skip = hopeless.setdefault((k, side), set())
                     active = [lg for lg in loggers if lg[0] not in skip]
                     progress.where = f"k={k} n={n} {side}"
@@ -468,7 +471,7 @@ def sweep(args):
                         m = max(1, round(ratio * n))
                         instances = []
                         for i in range(args.per_ratio):
-                            seed = rng.randrange(2**31)
+                            seed = seeds[step][i]
                             iid = f"k{k}_n{n}_{side}{step:02d}_m{m}_{i:03d}"
                             clauses = random_k_sat(n, m, k, random.Random(seed))
                             write_dimacs(cnf_dir / f"{iid}.cnf", clauses, n,
@@ -491,8 +494,9 @@ def sweep(args):
                                 progress.show(step, len(ratios), label, done, len(jobs))
                                 row = fut.result()
                                 counts[row["status"]] += 1
+                                # a run that didn't finish counts as infinitely slow, as in the analysis
+                                times.append(row["time_s"] if row["status"] in ("SAT", "UNSAT") else float("inf"))
                                 if row["status"] in ("SAT", "UNSAT"):
-                                    times.append(row["time_s"])
                                     answers[iid][label] = row["status"]
                                     if row.get("tree_nodes") is not None:
                                         nodes.append(row["tree_nodes"])
@@ -503,7 +507,9 @@ def sweep(args):
                             f.flush()
 
                             def med(xs, fmt):
-                                return format(statistics.median(xs), fmt) if xs else "-"
+                                if not xs or statistics.median(xs) == float("inf"):
+                                    return "-"
+                                return format(statistics.median(xs), fmt)
                             print(f"  {m / n:6.2f} {m:5d}  {label:<{width}}  {counts['SAT']:4d} "
                                   f"{counts['UNSAT']:5d} {counts['TIMEOUT'] + counts['PROOF_LIMIT']:4d} "
                                   f"{counts['ERROR']:4d}"

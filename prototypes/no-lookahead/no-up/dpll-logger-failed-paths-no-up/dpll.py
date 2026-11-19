@@ -42,6 +42,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
+import proof_comments
 
 
 class FailedPaths:
@@ -49,27 +50,29 @@ class FailedPaths:
     path that was tried first at its parent."""
 
     def __init__(self):
-        self.lemmas = []  # the logged clauses, in the order they were derived
+        self.lemmas = []  # (comment, clause) of each logged clause, in the order they were derived
 
-    def log(self, path):
+    def log(self, path, comment):
         # Negation of the branching literals on this path.
         lemma = [-lit for lit in path]
         # The skeleton tries x before -x, so a positive last literal means this
         # was the first child tried; the second child follows by unit propagation.
         if not path or path[-1] > 0:
-            self.lemmas.append(lemma)
+            self.lemmas.append((comment, lemma))
         return lemma
 
     def conflict_base_case(self, path, clause):
-        return self.log(path)
+        return self.log(path, proof_comments.fp_conflict(path, clause))
 
     def conflict_inductive_case(self, path, lit, ref_pos, ref_neg):
-        return self.log(path)
+        return self.log(path, proof_comments.fp_branch(path, lit))
 
     def export_proof(self, refutation, proof):
         # The logged clauses are the proof; for SAT formulas they are the failed
         # branches that were tried first.
-        for lemma in self.lemmas:
+        proof.write(proof_comments.FAILED_PATHS_HEADER)
+        for comment, lemma in self.lemmas:
+            proof.write(comment)
             proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
 
     def skipped_resolution_rate(self):

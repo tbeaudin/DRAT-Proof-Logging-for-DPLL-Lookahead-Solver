@@ -27,17 +27,15 @@ static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t p
                                 const UpState *state) {
     ResolutionRefutation *self = (ResolutionRefutation *)logger;
     /* No decisions involved: the conflict clause itself is the proof leaf. */
-    if (path_len == 0 && state->trail_n == 0) {
-        (void)path;
-        return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
-    }
+    if (path_len == 0 && state->trail_n == 0) return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
     if (!self->analyzer) self->analyzer = analyzer_new(state);
-    return analyze(self->analyzer, self->tree, state, clause, true);
+    ProofNode *node = analyze(self->analyzer, self->tree, state, clause, true);
+    return pt_note(node, WHY_CONFLICT, path_len, path_len ? lit_dense(path[path_len - 1]) : 0);
 }
 
 static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                                      void *ref_pos, void *ref_neg) {
-    (void)path, (void)path_len;
+    (void)path;
     ResolutionRefutation *self = (ResolutionRefutation *)logger;
     ProofNode *node_pos = ref_pos, *node_neg = ref_neg;
     int32_t p = lit_dense(lit);
@@ -55,11 +53,12 @@ static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint3
         pt_discard(self->tree, node_pos);
         return node_neg;
     }
-    return pt_resolve(self->tree, node_pos, node_neg, p);
+    return pt_note(pt_resolve(self->tree, node_pos, node_neg, p), WHY_BRANCH, path_len, p);
 }
 
 static void export_proof(void *self, void *refutation, ProofWriter *proof) {
     (void)self;
+    pc_rr_header(proof);
     pt_export(refutation, proof);
 }
 

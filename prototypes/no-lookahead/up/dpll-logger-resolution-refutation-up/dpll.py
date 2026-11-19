@@ -35,18 +35,20 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
+import proof_comments
 
 
 class ProofNode:
     """Represents a node in the resolution proof tree."""
-    def __init__(self, clause, parent1=None, parent2=None, pivot=None):
+    def __init__(self, clause, parent1=None, parent2=None, pivot=None, comment=None):
         self.clause = tuple(sorted(set(clause)))
         self.parent1 = parent1
         self.parent2 = parent2
         self.pivot = pivot
+        self.comment = comment  # the line written before the clause (see ../../proof_comments.py)
 
 
-def analyze(conflict, trail, reason):
+def analyze(conflict, trail, reason, comment):
     """Resolve the conflict clause with the reasons of propagated literals, latest
     first, until only negated decisions remain. The result C has C | tau empty.
 
@@ -57,7 +59,7 @@ def analyze(conflict, trail, reason):
     for lit in reversed(trail):
         if reason[lit] is not None and -lit in C:
             C = (C - {-lit}) | (set(reason[lit]) - {lit})
-    return ProofNode(clause=C, parent1="derived", parent2="derived")
+    return ProofNode(clause=C, parent1="derived", parent2="derived", comment=comment)
 
 
 class ResolutionRefutation:
@@ -75,7 +77,7 @@ class ResolutionRefutation:
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not path:
             return ProofNode(clause=clause)
-        return analyze(clause, trail, reason)
+        return analyze(clause, trail, reason, proof_comments.rr_conflict(path))
 
     def conflict_inductive_case(self, path, p, node_pos, node_neg):
         self.inductive_calls += 1
@@ -90,18 +92,21 @@ class ResolutionRefutation:
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
-        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, pivot=p)
+        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, pivot=p,
+                         comment=proof_comments.rr_branch(len(path), p))
 
     def export_proof(self, proof_root, proof_file):
         """
         Traverses the proof resolution proof tree and writes the derived resolution steps
         to a DRAT proof file format.
         """
+        proof_file.write(proof_comments.RESOLUTION_HEADER)
         if proof_root is None:  # SAT: no refutation to write
             return
 
         # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
         if proof_root.parent1 is None and proof_root.parent2 is None:
+            proof_file.write(proof_comments.EMPTY_CLAUSE)
             proof_file.write("0\n")
             return
 
@@ -114,6 +119,7 @@ class ResolutionRefutation:
 
             # Format clause as space-separated literals terminated by 0
             clause_str = " ".join(str(lit) for lit in node.clause) + " 0\n"
+            proof_file.write(node.comment)
             proof_file.write(clause_str)
 
     def skipped_resolution_rate(self):

@@ -8,7 +8,6 @@ struct Analyzer {
     Lit *touched;        /* every literal ever added to C */
     uint32_t ntouched;
     int32_t *out;
-    bool stop_at_failed;   /* see analyzer_stop_at_failed_literals */
 };
 
 static void *checked(void *p) {
@@ -28,8 +27,6 @@ Analyzer *analyzer_new(const UpState *s) {
     return a;
 }
 
-void analyzer_stop_at_failed_literals(Analyzer *a) { a->stop_at_failed = true; }
-
 static inline void add(Analyzer *a, Lit l) {
     if (!a->in_clause[l]) {
         a->in_clause[l] = true;
@@ -39,21 +36,17 @@ static inline void add(Analyzer *a, Lit l) {
     }
 }
 
-/* C as it is now, as a node with the given parents. If `clear`, C is emptied. */
-static ProofNode *current(Analyzer *a, ProofTree *tree, NodeKind kind, ProofNode *parent1,
-                          ProofNode *parent2, bool clear) {
+/* C as a node, which empties it. */
+static ProofNode *take(Analyzer *a, ProofTree *tree, NodeKind kind) {
     uint32_t n = 0;
     for (uint32_t i = 0; i < a->ntouched; i++) {
         Lit l = a->touched[i];
         if (a->in_clause[l]) {
-            if (clear) a->in_clause[l] = false;
+            a->in_clause[l] = false;
             a->out[n++] = lit_dense(l);
         }
     }
-    ProofNode *node = pt_leaf(tree, kind, a->out, n);
-    node->parent1 = parent1;
-    node->parent2 = parent2;
-    return node;
+    return pt_leaf(tree, kind, a->out, n);
 }
 
 ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, bool always_derived) {
@@ -65,36 +58,18 @@ ProofNode *analyze_prefix(Analyzer *a, ProofTree *tree, const UpState *s, int32_
     a->ntouched = 0;
     for (uint32_t i = s->start[conflict]; i < s->start[conflict + 1]; i++) add(a, s->lits[i]);
 
-    bool resolved = false;                       /* C.derived in the prototype */
-    ProofNode *parent1 = NULL, *parent2 = NULL;  /* C.parent1, C.parent2 */
+    bool resolved = false;   /* C.derived in the prototype */
     for (uint32_t t = trail_n; t-- > 0;) {
         Lit lit = s->trail[t];
-        uint32_t var = lit_var(lit);
-        int32_t r = s->reason[var];
-        if (r == REASON_DECISION || !a->in_clause[lit_neg(lit)]) continue;
-        if (r == REASON_FAILED_LIT && a->stop_at_failed) continue;
-        if (r == REASON_FAILED_LIT) {
-            /* ProofNode(resolvent, parent1=C, parent2=R.refutation). C is the conflict clause
-             * itself if nothing was resolved yet: an input clause, which writes nothing,
-             * the same as no parent. */
-            ProofNode *before = resolved ? current(a, tree, NODE_DERIVED, parent1, parent2, false) : NULL;
-            ProofNode *ref = s->refutation[var];
-            a->in_clause[lit_neg(lit)] = false;
-            for (uint32_t i = 0; i < ref->len; i++) {
-                Lit l = lit_from_dense(ref->lits[i]);
-                if (l != lit) add(a, l);
-            }
-            parent1 = before;
-            parent2 = ref;
-        } else {   /* UnitProp: same parents */
-            a->in_clause[lit_neg(lit)] = false;
-            for (uint32_t i = s->start[r]; i < s->start[r + 1]; i++) {
-                Lit l = s->lits[i];
-                if (l != lit) add(a, l);
-            }
+        int32_t r = s->reason[lit_var(lit)];
+        /* a decision, a failed literal's negation, or not in the clause */
+        if (r == REASON_DECISION || r == REASON_FAILED_LIT || !a->in_clause[lit_neg(lit)]) continue;
+        a->in_clause[lit_neg(lit)] = false;
+        for (uint32_t i = s->start[r]; i < s->start[r + 1]; i++) {
+            Lit l = s->lits[i];
+            if (l != lit) add(a, l);
         }
         resolved = true;
     }
-    NodeKind kind = resolved || always_derived ? NODE_DERIVED : NODE_INPUT;
-    return current(a, tree, kind, parent1, parent2, true);
+    return take(a, tree, resolved || always_derived ? NODE_DERIVED : NODE_INPUT);
 }

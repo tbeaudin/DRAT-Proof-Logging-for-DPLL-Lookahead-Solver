@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """
-DPLL solver: resolution refutation, with each failed literal resolved once, at its node.
+DPLL solver: resolution refutation, with failed literal detection and hyper binary resolution.
 
-Like ../dpll-logger-resolution-refutation-up-fld, the solver either finds a model or produces a
-resolution proof of a clause C from G with C | tau the empty clause, for every refuted node tau.
-The difference is how a failed literal enters the proof.
+It is ../../up-fld/dpll-logger-resolution-refutation-up-fld plus the clauses learned by hyper
+binary resolution (see ../dpll_skeleton.py): a lemma is D = analyze(reason of x), which stops at
+failed literals' negations as every analysis here does, so it is derived from clauses the checker
+has. The lemmas the skeleton marks used are written first, in the order learned, then the proof
+tree.
 
-There, the failed literal's refutation F is the reason for -lit, and every conflict analysis in
-the subtree that passes through -lit resolves with F. F becomes a parent of many nodes, and the
-export, which doesn't remember what it wrote, writes F (and what F depends on) once per use.
+Given a formula G and a non-failing partial assignment tau, the solver either extends tau to a
+satisfying assignment for G or produces a resolution proof of a clause C from G such that C | tau
+is the empty clause. At the top level, tau is empty, so a resolution proof of the empty clause is
+produced from G if G is UNSAT.
 
-Here a failed literal is treated as an implicit branch whose `lit` side was closed at once by F:
+A failed literal is treated as an implicit branch whose `lit` side was closed at once by its
+refutation F:
 
   - Conflict analysis treats -lit as a decision: it stops there, so the clauses of the subtree
     keep the literal `lit` instead of being resolved with F.
@@ -23,13 +27,18 @@ Here a failed literal is treated as an implicit branch whose `lit` side was clos
 
 A node's refutation is final when its parent combines it with its sibling's (in
 conflict_inductive_case, before anything else) or, for the root, at export. Every F is then
-used at most once, so the proof is a tree again.
+used at most once, so the proof is a tree. (Resolving with F wherever an analysis passes
+through -lit instead would make F a parent of many nodes, and the export would write F, and
+what it depends on, once per use.)
 
 Each clause written is RUP: an analysis result is derived from G by trivial resolution, with
-the failed literals' negations playing the part of decisions, and a closing step resolves two
-clauses written before it.
+the failed literals' negations playing the part of decisions. A closing step resolves F with the
+node's refutation D, which is written before it; F itself isn't written. The closing step is
+still RUP: under its negation D forces lit, and F, being derived by trivial resolution, is
+RUP, so unit propagation from lit reaches F's conflict. The close is F's only use, so the proof
+never needs F, which halves what each failed literal costs it.
 
-Command line: see ../dpll-logger-resolution-refutation-up-fld/dpll.py.
+Command line: see ../../up-fld/dpll-logger-resolution-refutation-up-fld/dpll.py.
 """
 
 import os
@@ -38,17 +47,21 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
 from proof_logger import FailedLit, Lemma, ProofLogger, UnitProp
+import proof_comments
 
 
 class ProofNode:
-    """A clause with the resolution proof that derives it: see
-    ../dpll-logger-resolution-refutation-up-fld/dpll.py."""
+    """A clause with the resolution proof that derives it. `derived` is False for a clause of
+    the formula (never written), True for one derived by resolution (written, after
+    `comment`, unless `written` is False: a failed literal's refutation, see close)."""
 
     def __init__(self, clause, parent1=None, parent2=None, derived=False):
         self.clause = tuple(sorted(set(clause)))
         self.derived = derived
         self.parent1 = parent1
         self.parent2 = parent2
+        self.comment = None  # the line written before the clause (see ../../proof_comments.py)
+        self.written = True
 
 
 def analyze(conflict, trail, reason):
@@ -79,21 +92,29 @@ class ResolutionRefutation(ProofLogger):
         self.inductive_calls = 0  # calls to conflict_inductive_case
         self.skipped = 0          # of those, how many reused a child's node
         self.pending = {}         # tuple(path) -> [(lit, F)] of the node's failed literals, oldest first
-        self.lemmas = []          # the hyper binary lemmas, as written
+        self.lemmas = []          # (comment, lemma) of each hyper binary lemma, as written
 
     def close(self, path, node):
         """`node` is the final refutation of `path`: resolve away the node's failed literals."""
         for lit, F in reversed(self.pending.pop(tuple(path), [])):
             if lit in node.clause:   # the subtree used -lit
                 resolvent = (set(F.clause) - {-lit}) | (set(node.clause) - {lit})
+                # F is needed to compute the resolvent, but not in the proof: the resolvent is RUP
+                # without it (node forces lit, and unit propagation from lit replays F's analysis).
+                # This close is F's only use: analyze stops at failed literals, and F is pending
+                # only if it has -lit, so it's never a node's refutation itself.
+                F.written = False
                 node = ProofNode(clause=resolvent, parent1=F, parent2=node, derived=True)
+                node.comment = proof_comments.rr_close(len(path), lit)
         return node
 
     def conflict_base_case(self, path, clause, trail, reason):
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not path:
             return ProofNode(clause=clause)
-        return analyze(clause, trail, reason)
+        node = analyze(clause, trail, reason)
+        node.comment = proof_comments.rr_conflict(path)
+        return node
 
     def conflict_inductive_case(self, path, p, node_pos, node_neg):
         node_pos = self.close(path + [p], node_pos)
@@ -110,10 +131,14 @@ class ResolutionRefutation(ProofLogger):
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
-        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, derived=True)
+        node = ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, derived=True)
+        node.comment = proof_comments.rr_branch(len(path), p)
+        return node
 
     def failed_literal(self, path, lit, conflict, trail, reason):
-        F = self.conflict_base_case(path + [lit], conflict, trail, reason)
+        # conflict_base_case(path + [lit], ...), which always analyzes: path + [lit] isn't empty
+        F = analyze(conflict, trail, reason)
+        F.comment = proof_comments.rr_failed_literal(len(path), lit)
         # The skeleton assigns -lit only if F mentions it; otherwise F refutes `path` itself.
         if -lit in F.clause:
             self.pending.setdefault(tuple(path), []).append((lit, F))
@@ -121,7 +146,7 @@ class ResolutionRefutation(ProofLogger):
 
     def hyper_binary(self, path, lit, x, trail, reason):
         D = Lemma(analyze(reason[x].clause, trail, reason).clause)
-        self.lemmas.append(D)
+        self.lemmas.append((proof_comments.rr_hyper_binary(len(path), lit, x), D))
         return D
 
     def view_refutation_clause(self, refutation):
@@ -132,8 +157,10 @@ class ResolutionRefutation(ProofLogger):
     def export_proof(self, proof_root, proof_file):
         """Write the used hyper binary lemmas (see ../dpll_skeleton.py), then close the root and
         write the derived clauses of the proof tree, parents first."""
-        for clause in self.lemmas:
+        proof_file.write(proof_comments.RESOLUTION_HEADER)
+        for comment, clause in self.lemmas:
             if clause.used:
+                proof_file.write(comment)
                 proof_file.write(" ".join(str(lit) for lit in clause) + " 0\n")
         if proof_root is None:  # SAT: no refutation to write
             return
@@ -141,12 +168,14 @@ class ResolutionRefutation(ProofLogger):
 
         # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
         if not proof_root.derived:
+            proof_file.write(proof_comments.EMPTY_CLAUSE)
             proof_file.write("0\n")
             return
 
         for node in linearize_resolution_proof_tree(proof_root):
             # Input leaves are already in the CNF formula; DRAT only records derived steps
-            if node.derived:
+            if node.derived and node.written:
+                proof_file.write(node.comment)
                 proof_file.write(" ".join(str(lit) for lit in node.clause) + " 0\n")
 
     def skipped_resolution_rate(self):

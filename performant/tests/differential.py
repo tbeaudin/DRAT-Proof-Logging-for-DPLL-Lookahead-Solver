@@ -130,9 +130,8 @@ SOLVERS = [
     # ("resolution-refutation-up", "up", "dpll-logger-resolution-refutation-up", 40),
     ("failed-paths-up-fld", "up-fld", "dpll-logger-failed-paths-up-fld", 100),
     ("resolution-refutation-up-fld", "up-fld", "dpll-logger-resolution-refutation-up-fld", 100),
-    ("resolution-refutation-up-fld-alt", "up-fld", "dpll-logger-resolution-refutation-up-fld-alt", 100),
     ("failed-paths-up-fld-hbr", "up-fld-hbr", "dpll-logger-failed-paths-up-fld-hbr", 100),
-    ("resolution-refutation-up-fld-alt-hbr", "up-fld-hbr", "dpll-logger-resolution-refutation-up-fld-alt-hbr", 100),
+    ("resolution-refutation-up-fld-hbr", "up-fld-hbr", "dpll-logger-resolution-refutation-up-fld-hbr", 100),
 ]
 
 
@@ -224,6 +223,11 @@ def run_c(binary, cnf, proof):
     return proc, verdict, values, stats
 
 
+def lemma_lines(proof_text):
+    """The proof's lemmas: its lines but the blank ones and the comments."""
+    return [l for l in proof_text.splitlines() if l.strip() and not l.startswith("c")]
+
+
 def check_invariants(label, verdict, stats, proof_text):
     """The shape of the tree, and the counts against the proof file. Returns problems."""
     problems = []
@@ -232,7 +236,7 @@ def check_invariants(label, verdict, stats, proof_text):
     leaves = int(stats["tree-leaves"])
     failed = int(stats["failed-literals"])
     lemmas = int(stats["logged-lemmas"])
-    lines = [l for l in proof_text.splitlines() if l.strip()]
+    lines = lemma_lines(proof_text)
     if lemmas != len(lines):
         problems.append(f"logged-lemmas {lemmas} but the proof has {len(lines)} lines")
     literals = sum(len(l.split()) - 1 for l in lines)
@@ -354,7 +358,7 @@ def main():
             tally["same_proof"] += same
             if not same:
                 fail(f"proof differs from the prototype's ({len(py_proof)} vs {len(c_proof)} bytes)")
-            tally["py_lemmas"] += sum(1 for l in py_proof.splitlines() if l.strip())
+            tally["py_lemmas"] += len(lemma_lines(py_proof))
             tally["c_lemmas"] += int(stats["logged-lemmas"])
 
             if model is None:

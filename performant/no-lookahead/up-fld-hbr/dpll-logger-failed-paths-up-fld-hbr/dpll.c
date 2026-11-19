@@ -28,15 +28,25 @@
 #include <stdlib.h>
 
 #include "dpll_skeleton.h"
+#include "proof_comments.h"
 #include "proof_logger.h"
+
+/* What a logged clause is. Each is the negated path, then: */
+typedef enum {
+    LOG_CONFLICT,     /* nothing more */
+    LOG_BRANCH,       /* nothing more */
+    LOG_FAILED_LIT,   /* -lit */
+    LOG_HYPER_BINARY  /* -lit, x */
+} LogKind;
 
 typedef struct {
     ProofLogger logger;
     ProofWriter *proof;
-    /* The clauses logged since the first lemma, each as: its lemma number + 1 (0 if it isn't a
-     * lemma), its length, its literals. */
+    /* The clauses logged since the first lemma, each as the words: its lemma number + 1 (0 if it
+     * isn't a lemma), its LogKind, lit (or the variable branched on), x, the path's length, the
+     * clause's length, the path, the clause (a conflict, for the comment). */
     uint32_t *log;
-    size_t n, cap, start;   /* start: where the clause being logged begins */
+    size_t n, cap;
     uint32_t nlemmas;       /* hyper_binary's calls so far: the next lemma's number */
 } FailedPaths;
 
@@ -49,75 +59,78 @@ static void push(FailedPaths *self, uint32_t word) {
     self->log[self->n++] = word;
 }
 
-/* Logging a clause: begin, a literal at a time, end. Before the first lemma every clause is
- * written at once: nothing logged before it can be left out. */
-static void begin(FailedPaths *self, uint32_t lemma_plus_1) {
-    if (self->nlemmas == 0) return;
-    self->start = self->n;
-    push(self, lemma_plus_1);
-    push(self, 0);
+/* Write a clause and its comment. */
+static void write_clause(ProofWriter *proof, LogKind kind, Lit lit, Lit x, const Lit *path, uint32_t path_len,
+                         const Lit *clause, uint32_t clause_len) {
+    switch (kind) {
+    case LOG_CONFLICT: pc_fp_conflict(proof, path, path_len, clause, clause_len); break;
+    case LOG_BRANCH: pc_fp_branch(proof, path, path_len, lit); break;
+    case LOG_FAILED_LIT: pc_fp_failed_literal(proof, path, path_len, lit, clause, clause_len); break;
+    case LOG_HYPER_BINARY: pc_fp_hyper_binary(proof, path, path_len, lit, x); break;
+    }
+    for (uint32_t i = 0; i < path_len; i++) pw_lit(proof, lit_neg(path[i]));
+    if (kind == LOG_FAILED_LIT || kind == LOG_HYPER_BINARY) pw_lit(proof, lit_neg(lit));
+    if (kind == LOG_HYPER_BINARY) pw_lit(proof, x);
+    pw_end(proof);
 }
 
-static void add(FailedPaths *self, Lit l) {
+/* Log a clause. Before the first lemma it's written at once: nothing logged before it can be
+ * left out. From then on it's kept for export_proof. */
+static void log_clause(FailedPaths *self, uint32_t lemma_plus_1, LogKind kind, Lit lit, Lit x, const Lit *path,
+                       uint32_t path_len, const Lit *clause, uint32_t clause_len) {
     if (self->nlemmas == 0) {
-        pw_lit(self->proof, l);
+        write_clause(self->proof, kind, lit, x, path, path_len, clause, clause_len);
         return;
     }
-    push(self, l);
-    self->log[self->start + 1]++;
+    push(self, lemma_plus_1);
+    push(self, kind);
+    push(self, lit);
+    push(self, x);
+    push(self, path_len);
+    push(self, clause_len);
+    for (uint32_t i = 0; i < path_len; i++) push(self, path[i]);
+    for (uint32_t i = 0; i < clause_len; i++) push(self, clause[i]);
 }
 
-static void end(FailedPaths *self) {
-    if (self->nlemmas == 0) pw_end(self->proof);
-}
-
-static void log_path(FailedPaths *self, const Lit *path, uint32_t path_len) {
-    /* The skeleton tries x before -x, so a positive last literal means this was the
-     * first child tried; the second child follows by unit propagation. */
-    if (path_len == 0 || lit_is_pos(path[path_len - 1])) {
-        begin(self, 0);
-        for (uint32_t i = 0; i < path_len; i++) add(self, lit_neg(path[i]));
-        end(self);
-    }
+/* The skeleton tries x before -x, so a positive last literal means this was the first child
+ * tried; the second child follows by unit propagation. Only the first is logged. */
+static bool logged(const Lit *path, uint32_t path_len) {
+    return path_len == 0 || lit_is_pos(path[path_len - 1]);
 }
 
 static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t path_len, int32_t clause,
                                 const UpState *state) {
-    (void)clause, (void)state;
-    log_path((FailedPaths *)logger, path, path_len);
+    if (logged(path, path_len))
+        log_clause((FailedPaths *)logger, 0, LOG_CONFLICT, 0, 0, path, path_len, state->lits + state->start[clause],
+                   state->start[clause + 1] - state->start[clause]);
     return NULL;
 }
 
 static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                                      void *ref_pos, void *ref_neg) {
-    (void)lit, (void)ref_pos, (void)ref_neg;
-    log_path((FailedPaths *)logger, path, path_len);
+    (void)ref_pos, (void)ref_neg;
+    if (logged(path, path_len)) log_clause((FailedPaths *)logger, 0, LOG_BRANCH, lit, 0, path, path_len, NULL, 0);
     return NULL;
 }
 
 static void *failed_literal(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                             int32_t conflict, const UpState *state) {
-    (void)conflict, (void)state;
-    FailedPaths *self = (FailedPaths *)logger;
-    /* Skips the filter in log_path: the first-child test doesn't apply to a failed literal. */
-    begin(self, 0);
-    for (uint32_t i = 0; i < path_len; i++) add(self, lit_neg(path[i]));
-    add(self, lit_neg(lit));
-    end(self);
+    /* Skips the filter in `logged`: the first-child test doesn't apply to a failed literal. */
+    log_clause((FailedPaths *)logger, 0, LOG_FAILED_LIT, lit, 0, path, path_len, state->lits + state->start[conflict],
+               state->start[conflict + 1] - state->start[conflict]);
     return NULL;   /* the prototype returns the lemma; only refutation_contains looks at it */
 }
 
 static uint32_t hyper_binary(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                              uint32_t x_pos, const UpState *state, Lit *out) {
     FailedPaths *self = (FailedPaths *)logger;
+    Lit x = state->trail[x_pos];
     uint32_t n = 0;
     for (uint32_t i = 0; i < path_len; i++) out[n++] = lit_neg(path[i]);
     out[n++] = lit_neg(lit);
-    out[n++] = state->trail[x_pos];
+    out[n++] = x;
     uint32_t lemma = self->nlemmas++;   /* lemmas->n: see proof_logger.h */
-    begin(self, lemma + 1);
-    for (uint32_t i = 0; i < n; i++) add(self, out[i]);
-    end(self);
+    log_clause(self, lemma + 1, LOG_HYPER_BINARY, lit, x, path, path_len, NULL, 0);
     return n;
 }
 
@@ -133,12 +146,12 @@ static void export_proof(void *logger, void *refutation, ProofWriter *proof) {
     FailedPaths *self = logger;
     const uint8_t *used = self->logger.lemmas->used;
     for (size_t i = 0; i < self->n;) {
-        uint32_t lemma_plus_1 = self->log[i], len = self->log[i + 1];
-        const uint32_t *lits = self->log + i + 2;
-        i += 2 + (size_t)len;
+        const uint32_t *w = self->log + i;
+        uint32_t lemma_plus_1 = w[0], path_len = w[4], clause_len = w[5];
+        const Lit *path = w + 6, *clause = path + path_len;
+        i += 6 + (size_t)path_len + clause_len;
         if (lemma_plus_1 && !used[lemma_plus_1 - 1]) continue;   /* no logged clause was derived through it */
-        for (uint32_t j = 0; j < len; j++) pw_lit(proof, lits[j]);
-        pw_end(proof);
+        write_clause(proof, (LogKind)w[1], w[2], w[3], path, path_len, clause, clause_len);
     }
     free(self->log);
     self->log = NULL;
@@ -163,6 +176,7 @@ static void *make_logger(const Formula *formula, ProofWriter *proof) {
     self->logger.refutation_contains = refutation_contains;
     self->logger.hyper_binary = hyper_binary;
     self->proof = proof;
+    pc_fp_header(proof);
     return self;
 }
 

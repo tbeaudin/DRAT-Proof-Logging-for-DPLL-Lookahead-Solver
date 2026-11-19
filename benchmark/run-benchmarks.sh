@@ -23,6 +23,7 @@
 # Result (in performant/no-lookahead/benchmarks/<run>/ for the C solvers, unless --out):
 #   cnf/  proofs/<logger>/  results.csv  run.json      from random-k-sat.py
 #   metrics.csv  summary.csv  plots/                   from visualize-benchmarks.py
+#   trimmed-proofs/<logger>/   each verified proof after drat-trim (only with drat-trim)
 #   logs/          console output of every step
 #   run_info.txt   command, git commits, versions, timings, verification counts
 #   ../<run>.tar.gz
@@ -137,6 +138,9 @@ for s in json.load(open(sys.argv[1]))["solvers"]: print("  %-22s %s" % (s["label
         "$RUN_DIR/run.json"
     echo "formulas:       $(count "$(ls "$RUN_DIR/cnf" | wc -l)")"
     echo "proofs:         $(count "$(find "$RUN_DIR/proofs" -name '*.drat' | wc -l)")"
+    if [[ -d "$RUN_DIR/trimmed-proofs" ]]; then
+        echo "trimmed proofs: $(count "$(find "$RUN_DIR/trimmed-proofs" -name '*.drat' | wc -l)")"
+    fi
     grep -E '^drat-trim:' "$RUN_DIR/logs/analyse.log" || true
     grep -E '^WARNING' "$RUN_DIR/logs/solve.log" || true
 } > "$RUN_DIR/run_info.txt"

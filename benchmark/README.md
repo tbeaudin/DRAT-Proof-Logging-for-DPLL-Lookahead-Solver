@@ -59,7 +59,7 @@ families run (`prototypes/no-lookahead/benchmarks/` for the Python prototypes). 
 | proof size in literals | UNSAT | the proof (or `c proof-literals`) |
 | core lemmas | UNSAT | drat-trim: lemmas the checked proof needs |
 | lemmas removed | UNSAT | lemmas logged − core lemmas |
-| share removed | UNSAT | lemmas removed / lemmas logged |
+| share removed | UNSAT | % of logged lemmas drat-trim removed (lemmas removed / lemmas logged); also `plots/removed_share_overall.png`, one panel per n: per logger over the formulas verified for every logger at that n (printed, and in `removed_by_n.csv`) |
 | verification time | UNSAT | drat-trim wall time |
 
 The C solvers print their counts when `DPLL_STATS=1` is set, and the benchmark
@@ -124,6 +124,18 @@ drat-trim results are `VERIFIED`, `TIMEOUT` (ran out of checking time,
 `--check-timeout`) or `FAILED`. Only `FAILED` makes `run-benchmarks.sh` exit
 non-zero.
 
-Medians cover finished formulas only. Near a logger's "too hard" point its
-hardest formulas time out and drop out, so check the timeout counts in
-`summary.csv` before comparing loggers there.
+With `--verify`, each verified proof is also kept as drat-trim trimmed it, in
+`<run>/trimmed-proofs/<logger>/<formula>.drat`, next to `proofs/<logger>/`: only
+the lemmas drat-trim needed (its `-l` output), so `core lemmas` is its length.
+drat-trim doesn't copy the loggers' comments into it.
+
+Every logger at a ratio is compared on the same formulas, so one that times out
+on the hardest formulas can't look better for it. Solve and wall time: the
+median over every formula, a run that didn't finish (timeout, proof size limit,
+error) counted as infinitely slow, so the median is exact; a point is left out
+when half or more didn't finish. Every other metric: the median over the
+formulas every logger at that ratio finished (proved UNSAT, verified), which
+`summary.csv` counts in common_finished / common_unsat / common_verified. A point
+where some logger didn't finish some formula is drawn hollow. The console totals
+use the formulas every logger finished over the whole run. Counts (lemmas,
+nodes, ...) use a scale that is linear below 1 and log above, so 0 is drawn.

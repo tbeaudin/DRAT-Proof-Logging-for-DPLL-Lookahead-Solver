@@ -1,10 +1,37 @@
 #!/usr/bin/env python3
 """
-DPLL solver: resolution refutation
+DPLL solver: resolution refutation, with failed literal detection; each failed literal is
+resolved once, at its node.
 
-Given a formula G and a non-failing partial assignment tau, the solver either extends tau to a satisfying assignment for G or
-produces a resolution proof of a clause C from G such that C | tau is the empty clause. At the top level, tau is empty, so
-a resolution proof of the empty clause is produced from G if G is UNSAT.
+Given a formula G and a non-failing partial assignment tau, the solver either extends tau to a
+satisfying assignment for G or produces a resolution proof of a clause C from G such that C | tau
+is the empty clause. At the top level, tau is empty, so a resolution proof of the empty clause is
+produced from G if G is UNSAT.
+
+A failed literal is treated as an implicit branch whose `lit` side was closed at once by its
+refutation F:
+
+  - Conflict analysis treats -lit as a decision: it stops there, so the clauses of the subtree
+    keep the literal `lit` instead of being resolved with F.
+  - The node remembers (lit, F) for each of its failed literals.
+  - When the node's refutation D is final, it is resolved with F on `lit`, newest failed
+    literal first, skipping any F whose literal D doesn't contain. An earlier failed literal's
+    refutation can contain a later one's literal only the other way around (F_j may mention
+    the earlier lit_i, as -lit_i was assigned when lit_j was probed), so newest first removes
+    every one of them.
+
+A node's refutation is final when its parent combines it with its sibling's (in
+conflict_inductive_case, before anything else) or, for the root, at export. Every F is then
+used at most once, so the proof is a tree. (Resolving with F wherever an analysis passes
+through -lit instead would make F a parent of many nodes, and the export would write F, and
+what it depends on, once per use.)
+
+Each clause written is RUP: an analysis result is derived from G by trivial resolution, with
+the failed literals' negations playing the part of decisions. A closing step resolves F with the
+node's refutation D, which is written before it; F itself isn't written. The closing step is
+still RUP: under its negation D forces lit, and F, being derived by trivial resolution, is
+RUP, so unit propagation from lit reaches F's conflict. The close is F's only use, so the proof
+never needs F, which halves what each failed literal costs it.
 
 Command line (the interface every logger implements, see benchmark/README):
 
@@ -15,8 +42,8 @@ Command line (the interface every logger implements, see benchmark/README):
              c solve-time <seconds>           (solving time, excluding startup)
              c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
     exit     10 = SAT, 20 = UNSAT
-    PROOF    DRAT proof; written for SAT formulas too (the failed branches),
-             so it also measures search effort. Omit it to skip logging.
+    PROOF    DRAT proof, each lemma after a comment saying why it was logged (see
+             ../../proof_comments.py). Omit it to skip logging.
 """
 
 import os
@@ -25,82 +52,77 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
 from proof_logger import FailedLit, ProofLogger, UnitProp
+import proof_comments
 
-"""
-ProofNode is the type of resolution proof trees. 
 
-A ProofNode with clause C at the head represents a DRAT proof of C from the original formula, because:
-    1. If C has no parents, it is guaranteed to be either be a clause in the formula or be derivable 
-    by unit propagation.
-
-    2. If C has parents P1 and P2, then by IH P1 and P2 represent RUP proofs. Since C was derived by 
-    resolving P1 with P2, C is also RUP.
-"""
 class ProofNode:
+    """A clause with the resolution proof that derives it. `derived` is False for a clause of
+    the formula (never written), True for one derived by resolution (written, after
+    `comment`, unless `written` is False: a failed literal's refutation, see close)."""
+
     def __init__(self, clause, parent1=None, parent2=None, derived=False):
-        """
-        Arguments:
-            `clause`: a RUP clause for the original formula G + the clauses represented by `parent1` and `parent2`
-            `parent{1,2}`: represent resolution proofs for `parent1` and `parent2` if `clause` is derived by resolving the two 
-            `derived`: False if `clause` was in the original formula, else True
-        """
         self.clause = tuple(sorted(set(clause)))
         self.derived = derived
         self.parent1 = parent1
         self.parent2 = parent2
+        self.comment = None  # the line written before the clause (see ../../proof_comments.py)
+        self.written = True
 
 
-def reason_clause(r):
-    """The clause behind a non-decision Reason: the formula clause for UnitProp, or
-    the clause of the failed literal's ProofNode for FailedLit."""
-    if isinstance(r, UnitProp):
-        return r.clause
-    if isinstance(r, FailedLit):
-        return r.refutation.clause
-    raise TypeError(f"not a propagation reason: {r!r}")
+def analyze(conflict, trail, reason):
+    """Resolve the conflict clause with the reasons of propagated literals, latest first, until
+    only negated decisions remain. The negation of a failed literal counts as a decision, so
+    its literal stays in the clause until the node that found it closes it (see close).
 
-
-def analyze(logger, conflict, trail, reason):
-    """Resolve the conflict clause with the reasons of propagated literals, latest
-    first, until only negated decisions remain. The result C has C | tau empty.
-
-    Each step is a resolution on a propagated variable; the final clause is RUP
-    (it is derived by trivial resolution from G), so only it needs logging.
+    Every step resolves with a clause of the formula, so the result is RUP and is the only
+    clause that needs logging.
     """
     C = ProofNode(clause=conflict)
     for lit in reversed(trail):
         R = reason[lit]
-        C_view = logger.view_refutation_clause(C)
-        if R is not None and -lit in C_view:
-            resolvent = (set(C_view) - {-lit}) | (set(reason_clause(R)) - {lit})
-            if isinstance(R, UnitProp):
-                C = ProofNode(clause=resolvent, parent1=C.parent1, parent2=C.parent2, derived=True)
-            elif isinstance(R, FailedLit):
-                # reason_clause(R) was not derived by unit prop, and so it needs a proof
-                C = ProofNode(clause=resolvent, parent1=C, parent2=R.refutation, derived=True)
-            else: 
-                raise TypeError(f"not a propagation reason: {R!r}")
+        if R is None or isinstance(R, FailedLit) or -lit not in C.clause:
+            continue  # a decision, a failed literal's negation, or not in the clause
+        if not isinstance(R, UnitProp):
+            raise TypeError(f"not a propagation reason: {R!r}")
+        resolvent = (set(C.clause) - {-lit}) | (set(R.clause) - {lit})
+        C = ProofNode(clause=resolvent, derived=True)
     return C
 
 
 class ResolutionRefutation(ProofLogger):
-    """
-    A ProofLogger (see ../proof_logger.py) that builds a resolution proof tree.
-    The refutation of a branch tau is a ProofNode whose clause C is derived from G by resolution, with C | tau the
-    empty clause. C mentions only decision literals, so the branching logic is unchanged.
-    """
+    """A ProofLogger (see ../proof_logger.py) that builds a resolution proof tree, resolving
+    each failed literal's refutation once, when the node that found it is refuted."""
 
     def __init__(self):
         self.inductive_calls = 0  # calls to conflict_inductive_case
         self.skipped = 0          # of those, how many reused a child's node
+        self.pending = {}         # tuple(path) -> [(lit, F)] of the node's failed literals, oldest first
+
+    def close(self, path, node):
+        """`node` is the final refutation of `path`: resolve away the node's failed literals."""
+        for lit, F in reversed(self.pending.pop(tuple(path), [])):
+            if lit in node.clause:   # the subtree used -lit
+                resolvent = (set(F.clause) - {-lit}) | (set(node.clause) - {lit})
+                # F is needed to compute the resolvent, but not in the proof: the resolvent is RUP
+                # without it (node forces lit, and unit propagation from lit replays F's analysis).
+                # This close is F's only use: analyze stops at failed literals, and F is pending
+                # only if it has -lit, so it's never a node's refutation itself.
+                F.written = False
+                node = ProofNode(clause=resolvent, parent1=F, parent2=node, derived=True)
+                node.comment = proof_comments.rr_close(len(path), lit)
+        return node
 
     def conflict_base_case(self, path, clause, trail, reason):
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not path:
             return ProofNode(clause=clause)
-        return analyze(self, clause, trail, reason)
+        node = analyze(clause, trail, reason)
+        node.comment = proof_comments.rr_conflict(path)
+        return node
 
     def conflict_inductive_case(self, path, p, node_pos, node_neg):
+        node_pos = self.close(path + [p], node_pos)
+        node_neg = self.close(path + [-p], node_neg)
         self.inductive_calls += 1
         # If the sub-proof doesn't use ~p, it's valid for tau alone
         if -p not in node_pos.clause:
@@ -113,10 +135,18 @@ class ResolutionRefutation(ProofLogger):
             return node_neg
 
         resolvent = sorted((set(node_pos.clause) - {-p}) | (set(node_neg.clause) - {p}))
-        return ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, derived=True)
+        node = ProofNode(clause=resolvent, parent1=node_pos, parent2=node_neg, derived=True)
+        node.comment = proof_comments.rr_branch(len(path), p)
+        return node
 
     def failed_literal(self, path, lit, conflict, trail, reason):
-        return self.conflict_base_case(path + [lit], conflict, trail, reason)
+        # conflict_base_case(path + [lit], ...), which always analyzes: path + [lit] isn't empty
+        F = analyze(conflict, trail, reason)
+        F.comment = proof_comments.rr_failed_literal(len(path), lit)
+        # The skeleton assigns -lit only if F mentions it; otherwise F refutes `path` itself.
+        if -lit in F.clause:
+            self.pending.setdefault(tuple(path), []).append((lit, F))
+        return F
 
     def view_refutation_clause(self, refutation):
         if refutation is None:
@@ -124,28 +154,23 @@ class ResolutionRefutation(ProofLogger):
         return refutation.clause
 
     def export_proof(self, proof_root, proof_file):
-        """
-        Traverses the proof resolution proof tree and writes the derived resolution steps
-        to a DRAT proof file format.
-        """
+        """Close the root, then write the derived clauses of the proof tree, parents first."""
+        proof_file.write(proof_comments.RESOLUTION_HEADER)
         if proof_root is None:  # SAT: no refutation to write
             return
+        proof_root = self.close([], proof_root)
 
         # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
         if not proof_root.derived:
+            proof_file.write(proof_comments.EMPTY_CLAUSE)
             proof_file.write("0\n")
             return
 
-        nodes = linearize_resolution_proof_tree(proof_root)
-
-        for node in nodes:
+        for node in linearize_resolution_proof_tree(proof_root):
             # Input leaves are already in the CNF formula; DRAT only records derived steps
-            if not node.derived:
-                continue
-
-            # Format clause as space-separated literals terminated by 0
-            clause_str = " ".join(str(lit) for lit in node.clause) + " 0\n"
-            proof_file.write(clause_str)
+            if node.derived and node.written:
+                proof_file.write(node.comment)
+                proof_file.write(" ".join(str(lit) for lit in node.clause) + " 0\n")
 
     def skipped_resolution_rate(self):
         return self.skipped / self.inductive_calls if self.inductive_calls else 0.0

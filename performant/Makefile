@@ -16,7 +16,7 @@ CHECKED := -O1 -g -DCHECKED_ALLOC -fsanitize=$(SANITIZE) -fno-omit-frame-pointer
 
 NL := no-lookahead
 
-BASE := $(NL)/dpll_cli.c $(NL)/formula.c $(NL)/proof_writer.c
+BASE := $(NL)/dpll_cli.c $(NL)/formula.c $(NL)/proof_writer.c $(NL)/proof_comments.c
 UP   := $(NL)/propagate.c
 TREE := $(NL)/proof_tree.c
 HEADERS := $(wildcard $(NL)/*.h $(NL)/*/*.h)
@@ -39,9 +39,8 @@ $(eval $(call LOGGER,up,dpll-logger-failed-paths-up,$(UP)))
 $(eval $(call LOGGER,up,dpll-logger-resolution-refutation-up,$(UP) $(TREE) $(NL)/analyze.c))
 $(eval $(call LOGGER,up-fld,dpll-logger-failed-paths-up-fld,$(UP)))
 $(eval $(call LOGGER,up-fld,dpll-logger-resolution-refutation-up-fld,$(UP) $(TREE) $(NL)/analyze.c))
-$(eval $(call LOGGER,up-fld,dpll-logger-resolution-refutation-up-fld-alt,$(UP) $(TREE) $(NL)/analyze.c))
 $(eval $(call LOGGER,up-fld-hbr,dpll-logger-failed-paths-up-fld-hbr,$(UP)))
-$(eval $(call LOGGER,up-fld-hbr,dpll-logger-resolution-refutation-up-fld-alt-hbr,$(UP) $(TREE) $(NL)/analyze.c))
+$(eval $(call LOGGER,up-fld-hbr,dpll-logger-resolution-refutation-up-fld-hbr,$(UP) $(TREE) $(NL)/analyze.c))
 
 all: $(SOLVERS)
 checked: $(CHECKED_SOLVERS)

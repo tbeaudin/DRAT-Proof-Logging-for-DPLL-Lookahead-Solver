@@ -7,6 +7,9 @@ Measure and plot the DPLL loggers in a random-k-sat.py run.
 
 Reads   <run>/results.csv, <run>/run.json, <run>/cnf/, <run>/proofs/<logger>/
 Writes  <run>/metrics.csv   one row per (formula, logger), with drat-trim results (--verify)
+        <run>/trimmed-proofs/<logger>/<formula>.drat
+                            with --verify: each verified proof as drat-trim trimmed it,
+                            only the lemmas it needed (drat-trim -l; no comments)
         <run>/summary.csv   one row per (logger, k, n, m): counts and medians
         <run>/plots/*.png   one figure per metric, see METRICS
         With --solvers A B, the same files go in <run>/subsets/A+B/ instead.
@@ -31,20 +34,32 @@ one line per logger, the median at each clause/variable ratio)
     core_lemmas       lemmas drat-trim needed (core)        UNSAT           --verify
     lemmas_removed    logged - core: lemmas drat-trim       UNSAT           --verify
                       found unnecessary
-    removed_share     lemmas_removed / lemmas_logged        UNSAT           --verify
+    removed_share     100 * lemmas_removed / lemmas_logged: UNSAT           --verify
+                      % of logged lemmas drat-trim removed
     check_time        drat-trim verification time (s)       UNSAT           --verify
 
 Also: phase_transition (P(UNSAT) by ratio), cactus (formulas solved within a
-time limit), and overview (the headline metrics at the largest n of each k).
+time limit), overview (the headline metrics at the largest n of each k), and
+removed_share_overall (--verify: one panel per k and n, per logger the % of its
+logged lemmas drat-trim removed, pooled over the formulas verified for every
+logger at that n; the same numbers are printed and written to removed_by_n.csv).
 
-Medians cover finished formulas only. Near a logger's "too hard" point its
-hardest formulas time out and drop out, so check the timeout counts in
-summary.csv before comparing loggers there.
+Every logger at a ratio is compared on the same formulas, so one that times out
+on the hardest formulas can't look better for it. Solve and wall time: the
+median over every formula, a run that didn't finish (timeout, proof size limit,
+error) counted as infinitely slow, so the median is exact; a point is left out
+when half or more didn't finish. Every other metric: the median over the
+formulas every logger at that ratio finished (proved UNSAT, verified), which
+summary.csv counts in common_finished / common_unsat / common_verified. A point
+where some logger didn't finish some formula is drawn hollow. The console totals
+use the formulas every logger finished over the whole run. Counts (lemmas,
+nodes, ...) use a scale that is linear below 1 and log above, so 0 is drawn.
 """
 
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import statistics
@@ -58,25 +73,39 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 THRESHOLDS = {2: 1.0, 3: 4.267, 4: 9.931, 5: 21.117, 6: 43.37, 7: 87.79}
 
-# name -> (row field, title, unit, rows it is taken over, log scale)
+# name -> (row field, title, unit, pool, scale)
+#
+# Every logger at a ratio is compared on the same formulas, so a logger that times out on the
+# hard ones can't look better for it (see summarize). The pools, per (k, n, m):
+#   time      every formula attempted; a run that didn't finish (timeout, proof size limit,
+#             error) counts as infinitely slow, which keeps the median exact
+#   finished  the formulas every logger attempting this ratio solved
+#   unsat     the formulas every logger attempting this ratio proved UNSAT
+#   verified  of those, the ones drat-trim verified for every logger (--verify)
+# scale: "log", "symlog" (a count, where 0 is a real value: linear below 1, log above), or
+# "linear".
 METRICS = {
-    "solve_time": ("time_s", "Solve time", "seconds", "finished", True),
-    "wall_time": ("wall_s", "Wall time (whole process)", "seconds", "finished", True),
-    "tree_nodes": ("tree_nodes", "Search tree nodes", "nodes", "finished", True),
-    "failed_literals": ("failed_literals", "Failed literals found", "literals", "finished", True),
+    "solve_time": ("time_s", "Solve time", "seconds", "time", "log"),
+    "wall_time": ("wall_s", "Wall time (whole process)", "seconds", "time", "log"),
+    "tree_nodes": ("tree_nodes", "Search tree nodes", "nodes", "finished", "symlog"),
+    "failed_literals": ("failed_literals", "Failed literals found", "literals", "finished", "symlog"),
     "hbr_clauses": ("hbr_clauses", "Clauses learned by hyper binary resolution", "clauses",
-                    "finished", True),
+                    "finished", "symlog"),
     "skipped_resolution": ("skipped_resolution_rate",
                            "Inner nodes reusing a child's refutation",
-                           "skipped / inductive steps", "finished", False),
-    "lemmas_logged": ("logged_lemmas", "Lemmas logged", "lemmas", "unsat", True),
-    "proof_literals": ("proof_literals", "Proof size", "literals", "unsat", True),
-    "core_lemmas": ("core_lemmas", "Core lemmas (drat-trim)", "lemmas", "unsat", True),
-    "lemmas_removed": ("removed_lemmas", "Lemmas removed by drat-trim", "lemmas", "unsat", True),
-    "removed_share": ("removed_frac", "Share of logged lemmas removed by drat-trim",
-                      "removed / logged", "unsat", False),
-    "check_time": ("check_s", "drat-trim verification time", "seconds", "unsat", True),
+                           "skipped / inductive steps", "finished", "linear"),
+    "lemmas_logged": ("logged_lemmas", "Lemmas logged", "lemmas", "unsat", "symlog"),
+    "proof_literals": ("proof_literals", "Proof size", "literals", "unsat", "symlog"),
+    "core_lemmas": ("core_lemmas", "Core lemmas (drat-trim)", "lemmas", "verified", "symlog"),
+    "lemmas_removed": ("removed_lemmas", "Lemmas removed by drat-trim", "lemmas", "verified", "symlog"),
+    "removed_share": ("removed_pct", "Logged lemmas removed by drat-trim",
+                      "% of logged lemmas", "verified", "linear"),
+    "check_time": ("check_s", "drat-trim verification time", "seconds", "unsat", "log"),
 }
+POOL_TEXT = {"time": "all formulas, unfinished runs as infinitely slow",
+             "finished": "formulas every logger solved",
+             "unsat": "UNSAT formulas every logger proved",
+             "verified": "UNSAT formulas drat-trim verified for every logger"}
 
 NUMERIC = ("k", "n", "m", "ratio", "distance", "step", "seed", "time_s", "wall_s", "tree_nodes",
            "failed_literals", "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate")
@@ -125,11 +154,11 @@ def load_run(run_dir):
 # --------------------------------------------------------------------------
 
 def proof_size(path):
-    """(lemmas, literals) in a DRAT proof, ignoring deletion lines."""
+    """(lemmas, literals) in a DRAT proof, ignoring deletion and comment lines."""
     lemmas = literals = 0
     with open(path) as f:
         for line in f:
-            if line.startswith("d") or not line.strip():
+            if line.startswith(("d", "c")) or not line.strip():
                 continue
             lemmas += 1
             literals += len(line.split()) - 1
@@ -150,19 +179,28 @@ def find_drat_trim():
 _LEMMAS_RE = re.compile(r"^c (\d+) of (\d+) lemmas in core")
 
 
-def drat_trim_check(cnf_path, proof_path, drat_trim, timeout=60):
+def drat_trim_check(cnf_path, proof_path, drat_trim, timeout=60, trimmed_path=None):
     """Check one proof with drat-trim.
 
     verdict      VERIFIED, TIMEOUT (ran out of checking time) or FAILED (anything else,
                  including a crash: drat-trim can segfault on bad proofs)
     check_s      wall-clock checking time
     core_lemmas  lemmas drat-trim needed (= trimmed proof length)
+
+    With `trimmed_path`, drat-trim writes the trimmed proof there (-l). It's kept only if
+    the proof verified: otherwise it would be partial.
     """
+    command = [drat_trim, str(cnf_path), str(proof_path), "-t", str(int(timeout))]
+    if trimmed_path is not None:
+        trimmed_path.parent.mkdir(parents=True, exist_ok=True)
+        trimmed_path.unlink(missing_ok=True)   # from an earlier --verify
+        command += ["-l", str(trimmed_path)]
     start = time.perf_counter()
     try:
-        proc = subprocess.run([drat_trim, str(cnf_path), str(proof_path), "-t", str(int(timeout))],
-                              capture_output=True, timeout=timeout + 5)
+        proc = subprocess.run(command, capture_output=True, timeout=timeout + 5)
     except subprocess.TimeoutExpired:
+        if trimmed_path is not None:
+            trimmed_path.unlink(missing_ok=True)
         return {"verdict": "TIMEOUT", "check_s": timeout, "core_lemmas": None}
     elapsed = time.perf_counter() - start
     out = proc.stdout.decode(errors="replace").replace("\r", "\n")
@@ -174,12 +212,19 @@ def drat_trim_check(cnf_path, proof_path, drat_trim, timeout=60):
     else:
         verdict = "FAILED"
     core = next((int(mt.group(1)) for l in out.splitlines() if (mt := _LEMMAS_RE.match(l))), None)
+    if trimmed_path is not None and verdict != "VERIFIED":
+        trimmed_path.unlink(missing_ok=True)
     return {"verdict": verdict, "check_s": round(elapsed, 4),
             "core_lemmas": core if verdict == "VERIFIED" else None}
 
 
 def proof_path(run_dir, row):
     return Path(run_dir) / "proofs" / row["solver"] / f"{row['id']}.drat"
+
+
+def trimmed_proof_path(run_dir, row):
+    """Where --verify keeps the proof as drat-trim trimmed it."""
+    return Path(run_dir) / "trimmed-proofs" / row["solver"] / f"{row['id']}.drat"
 
 
 def measure(run_dir, rows, verify=False, drat_trim=None, jobs=4, timeout=60):
@@ -193,13 +238,14 @@ def measure(run_dir, rows, verify=False, drat_trim=None, jobs=4, timeout=60):
     if verify:
         def check(r):
             return r, drat_trim_check(Path(run_dir) / "cnf" / f"{r['id']}.cnf",
-                                      proof_path(run_dir, r), drat_trim, timeout)
+                                      proof_path(run_dir, r), drat_trim, timeout,
+                                      trimmed_proof_path(run_dir, r))
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             for r, res in pool.map(check, unsat):
                 r.update(res)
                 if res["core_lemmas"] is not None and r["logged_lemmas"]:
                     r["removed_lemmas"] = max(0, r["logged_lemmas"] - res["core_lemmas"])
-                    r["removed_frac"] = round(r["removed_lemmas"] / r["logged_lemmas"], 4)
+                    r["removed_pct"] = round(100 * r["removed_lemmas"] / r["logged_lemmas"], 2)
     return rows
 
 
@@ -212,21 +258,58 @@ def _median(xs):
     return statistics.median(xs) if xs else None
 
 
+def _verified(r):
+    return r.get("core_lemmas") is not None
+
+
+def common_ids(rows):
+    """(k, n, m) -> pool -> the formulas every logger that attempted (k, n, m) has in that pool
+    (see METRICS). A logger dropped before (k, n, m) has no rows there and doesn't count."""
+    by_ratio = {}
+    for r in rows:
+        by_ratio.setdefault((r["k"], r["n"], r["m"]), {}).setdefault(r["id"], []).append(r)
+    out = {}
+    for key, formulas in by_ratio.items():
+        out[key] = {
+            "finished": {i for i, rs in formulas.items() if all(r["status"] in ("SAT", "UNSAT") for r in rs)},
+            "unsat": {i for i, rs in formulas.items() if all(r["status"] == "UNSAT" for r in rs)},
+            "verified": {i for i, rs in formulas.items()
+                         if all(r["status"] == "UNSAT" and _verified(r) for r in rs)},
+            "all": set(formulas),
+        }
+    return out
+
+
 def summarize(rows):
-    """One row per (solver, k, n, m): counts and the median of every metric."""
+    """One row per (solver, k, n, m): counts and the median of every metric, each over the
+    formulas of its pool (see METRICS), the same formulas for every logger. `incomplete` is
+    set when some logger didn't finish some formula at this ratio, so a pool left formulas out
+    (or, for times, counted them as infinitely slow): the plots draw such points hollow."""
     groups = {}
     for r in rows:
         groups.setdefault((r["solver"], r["k"], r["n"], r["m"]), []).append(r)
+    common = common_ids(rows)
     out = []
     for (solver, k, n, m), rs in groups.items():
-        pools = {"finished": [r for r in rs if r["status"] in ("SAT", "UNSAT")],
-                 "unsat": [r for r in rs if r["status"] == "UNSAT"]}
+        ids = common[(k, n, m)]
+        pools = {"finished": [r for r in rs if r["id"] in ids["finished"]],
+                 "unsat": [r for r in rs if r["id"] in ids["unsat"]],
+                 "verified": [r for r in rs if r["id"] in ids["verified"]]}
         s = {"solver": solver, "k": k, "n": n, "m": m, "ratio": round(m / n, 4),
              "count": len(rs), "sat": sum(r["status"] == "SAT" for r in rs),
-             "unsat": len(pools["unsat"]), "timeout": sum(r["status"] in TIMED_OUT for r in rs),
-             "error": sum(r["status"] == "ERROR" for r in rs)}
+             "unsat": sum(r["status"] == "UNSAT" for r in rs),
+             "timeout": sum(r["status"] in TIMED_OUT for r in rs),
+             "error": sum(r["status"] == "ERROR" for r in rs),
+             "common_finished": len(pools["finished"]), "common_unsat": len(pools["unsat"]),
+             "common_verified": len(pools["verified"]),
+             "incomplete": len(ids["finished"]) < len(ids["all"])}
         for name, (field, _, _, pool, _) in METRICS.items():
-            s[f"median_{name}"] = _median([r.get(field) for r in pools[pool]])
+            if pool == "time":
+                values = [r.get(field) if r["status"] in ("SAT", "UNSAT") else math.inf for r in rs]
+                med = _median(values)
+                s[f"median_{name}"] = None if med is None or math.isinf(med) else med
+            else:
+                s[f"median_{name}"] = _median([r.get(field) for r in pools[pool]])
         checked = [r for r in pools["unsat"] if "verdict" in r]
         if checked:
             for v in ("VERIFIED", "TIMEOUT", "FAILED"):
@@ -251,13 +334,30 @@ def phase_transition(rows):
             for (k, n, m), v in sorted(groups.items())]
 
 
+def common_overall(rows, solvers):
+    """pool -> the formulas every logger in `solvers` has in that pool (see METRICS), over the
+    whole run: what the totals compare, so a logger isn't credited for formulas it skipped."""
+    by_id = {}
+    for r in rows:
+        by_id.setdefault(r["id"], {})[r["solver"]] = r
+    full = {i: d for i, d in by_id.items() if all(s in d for s in solvers)}
+    return {
+        "finished": {i for i, d in full.items() if all(r["status"] in ("SAT", "UNSAT") for r in d.values())},
+        "unsat": {i for i, d in full.items() if all(r["status"] == "UNSAT" for r in d.values())},
+        "verified": {i for i, d in full.items()
+                     if all(r["status"] == "UNSAT" and _verified(r) for r in d.values())},
+    }
+
+
 def overall(rows, solvers):
-    """One line per logger over the whole run."""
+    """One line per logger over the whole run. Counts are the logger's own; the time, lemma and
+    drat-trim totals are over the formulas every logger finished (common_overall)."""
+    common = common_overall(rows, solvers)
     table = []
     for s in solvers:
         rs = [r for r in rows if r["solver"] == s]
         unsat = [r for r in rs if r["status"] == "UNSAT"]
-        cored = [r for r in unsat if r.get("core_lemmas") is not None and r.get("logged_lemmas")]
+        cored = [r for r in rs if r["id"] in common["verified"] and r.get("logged_lemmas")]
         logged = sum(r["logged_lemmas"] for r in cored)
         table.append({
             "solver": s, "runs": len(rs),
@@ -265,8 +365,8 @@ def overall(rows, solvers):
             "unsat": len(unsat),
             "timeout": sum(r["status"] in TIMED_OUT for r in rs),
             "error": sum(r["status"] == "ERROR" for r in rs),
-            "time_s": round(sum(r["time_s"] or 0 for r in rs if r["status"] in ("SAT", "UNSAT")), 3),
-            "logged": sum(r.get("logged_lemmas") or 0 for r in unsat),
+            "time_s": round(sum(r["time_s"] or 0 for r in rs if r["id"] in common["finished"]), 3),
+            "logged": sum(r.get("logged_lemmas") or 0 for r in rs if r["id"] in common["unsat"]),
             "core": sum(r["core_lemmas"] for r in cored) if cored else None,
             "removed_pct": round(100 * (1 - sum(r["core_lemmas"] for r in cored) / logged), 1)
             if logged else None,
@@ -288,7 +388,10 @@ def write_csv(path, rows):
         w.writerows(rows)
 
 
-def print_overall(table):
+def print_overall(table, common):
+    print(f"time s: over the {len(common['finished'])} formulas every logger solved; logged: over "
+          f"the {len(common['unsat'])} every logger proved UNSAT; core and removed: over the "
+          f"{len(common['verified'])} drat-trim verified for every logger")
     w = max([len("logger")] + [len(t["solver"]) for t in table])
     print(f"{'logger':<{w}}  {'solved':>9} {'UNSAT':>6} {'T/O':>5} {'ERR':>4} {'time s':>8}"
           f"  {'logged':>10} {'core':>10} {'removed':>8}  {'verified':>9}")
@@ -319,7 +422,9 @@ def _style(ax, title, ylabel, threshold, log=False, xlabel=True, threshold_label
         ax.set_xlabel("clauses per variable (m / n)", color=INK_2, fontsize=8)
     if ylabel:
         ax.set_ylabel(ylabel, color=INK_2, fontsize=8)
-    if log:
+    if log == "symlog":   # counts: 0 is a real value (call _floor after plotting)
+        ax.set_yscale("symlog", linthresh=1)
+    elif log is True or log == "log":
         ax.set_yscale("log")
     ax.grid(True, color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
@@ -336,13 +441,40 @@ def _style(ax, title, ylabel, threshold, log=False, xlabel=True, threshold_label
                         textcoords="offset points", va="bottom", fontsize=7, color=INK_2)
 
 
+# Metrics whose 0 is a real value to plot (a logger none of whose lemmas drat-trim removed),
+# not a sign the metric wasn't measured.
+KEEP_ZEROS = ("removed_share",)
+SCALE_TEXT = {"log": " (log)", "symlog": " (log above 1)", "linear": ""}
+
+
+def _floor(ax, log):
+    """A count axis starts at 0, once the data has set the top."""
+    if log == "symlog" and ax.has_data():
+        ax.set_ylim(bottom=0)
+
+
+def _linear_ylim(name):
+    """The y range of a metric plotted on a linear scale: a share, or a percentage."""
+    return (-3, 103) if METRICS[name][2].startswith("%") else (-0.03, 1.03)
+
+
 def _line(ax, pts, color, label, log):
-    pts = [(x, y) for x, y in pts if y is not None and (y > 0 or not log)]
+    """pts: (x, y) or (x, y, hollow). A hollow point is one where some logger didn't finish
+    some formula (see summarize). On a log scale a y <= 0 can't be drawn: the scales are chosen
+    so that only a time could be 0, which a solver never reports."""
+    pts = [p if len(p) == 3 else (*p, False) for p in pts]
+    pts = [p for p in pts if p[1] is not None and (p[1] > 0 or log != "log")]
     if not pts:
         return False
-    xs, ys = zip(*sorted(pts))
-    ax.plot(xs, ys, color=color, linewidth=2, marker="o", markersize=4,
-            markeredgecolor=SURFACE, markeredgewidth=1.2, label=label)
+    pts.sort()
+    xs, ys, hollow = zip(*pts)
+    ax.plot(xs, ys, color=color, linewidth=2, label=label)
+    for filled in (True, False):
+        sel = [(x, y) for x, y, h in pts if h != filled]
+        if sel:
+            ax.plot(*zip(*sel), linestyle="none", marker="o", markersize=4 if filled else 5,
+                    markerfacecolor=color if filled else SURFACE, markeredgecolor=color if not filled else SURFACE,
+                    markeredgewidth=1.2)
     return True
 
 
@@ -351,8 +483,12 @@ def _legend(fig, labels, colors):
     handles = [Line2D([], [], color=colors[s], linewidth=2, marker="o", markersize=5,
                       markeredgecolor=SURFACE, markeredgewidth=1.5) for s in labels]
     top = 1 - 0.42 / fig.get_size_inches()[1]
+    # as many columns as fit across the figure (a label is about 0.075 in per character)
+    col_in = 0.6 + 0.075 * max(len(s) for s in labels)
+    ncol = max(1, min(len(labels), 4, int(fig.get_size_inches()[0] // col_in)))
     fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.005, top),
-               ncol=min(len(labels), 4), frameon=False, fontsize=9, labelcolor=INK_2)
+               ncol=ncol, frameon=False, fontsize=9, labelcolor=INK_2)
+    fig.legend_rows = -(-len(labels) // ncol)   # _finish leaves room for them
 
 
 def _grid(plt, nrows, ncols, title, panel_w=4.0, panel_h=3.1):
@@ -367,6 +503,7 @@ def _grid(plt, nrows, ncols, title, panel_w=4.0, panel_h=3.1):
 def _finish(fig, path, header_in=0.62):
     """Lay out the panels below a fixed-height header (title + legend)."""
     height = fig.get_size_inches()[1]
+    header_in += 0.22 * (getattr(fig, "legend_rows", 1) - 1)
     fig.tight_layout(rect=(0, 0, 1, 1 - header_in / height))
     fig.savefig(path, dpi=150, facecolor=SURFACE)
 
@@ -409,25 +546,26 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
         written.append(path)
 
     def series(key, k, n, solver):
-        return [(r["ratio"], r[key]) for r in summary
+        return [(r["ratio"], r[key], r["incomplete"]) for r in summary
                 if r["solver"] == solver and r["k"] == k and r["n"] == n]
 
     # 1. every metric: rows = k, columns = n
     for name, (_, title, unit, pool, log) in METRICS.items():
         key = f"median_{name}"
-        if not any(r[key] for r in summary):
+        if not any(r[key] if name not in KEEP_ZEROS else r[key] is not None for r in summary):
             continue  # not measured in this run (no --verify, or Python loggers only)
         if name == "skipped_resolution":
             # a real 0 is worth seeing here; failed paths' placeholder 0 isn't
             paths = paths or {}
             shown = [s for s in solvers
                      if "resolution" in s or "resolution" in paths.get(s, "")]
+        elif name in KEEP_ZEROS:
+            shown = [s for s in solvers if any(r[key] is not None for r in summary if r["solver"] == s)]
         else:
             shown = [s for s in solvers if any(r[key] for r in summary if r["solver"] == s)]
         if not shown:
             continue
-        what = "SAT and UNSAT" if pool == "finished" else "UNSAT"
-        fig, axes = _grid(plt, len(ks), ncols, f"{title}: median per ratio ({what})")
+        fig, axes = _grid(plt, len(ks), ncols, f"{title}: median per ratio ({POOL_TEXT[pool]})")
         for i, k in enumerate(ks):
             for j in range(ncols):
                 ax = axes[i][j]
@@ -436,16 +574,17 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
                     continue
                 n = ns[k][j]
                 _style(ax, f"k = {k}, n = {n}",
-                       f"{unit}{' (log)' if log else ''}" if j == 0 else None,
+                       f"{unit}{SCALE_TEXT[log]}" if j == 0 else None,
                        thresholds.get(k), log, xlabel=(i == len(ks) - 1),
                        threshold_label=(j == 0))
                 drawn = [_line(ax, series(key, k, n, s), colors[s], s, log) for s in shown]
                 if not any(drawn):
                     ax.annotate("no finished runs", xy=(0.5, 0.5), xycoords="axes fraction",
                                 ha="center", va="center", fontsize=9, color=INK_2)
-                if not log:
-                    ax.set_ylim(-0.03, 1.03)
-            if log:
+                if log == "linear":
+                    ax.set_ylim(*_linear_ylim(name))
+                _floor(ax, log)
+            if log != "linear":
                 _share_y(axes[i][:len(ns[k])])
         _legend(fig, shown, colors)
         save(fig, name)
@@ -470,16 +609,18 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
         _style(ax, f"k = {k}", "solve time (s, log)" if j == 0 else None, None, True, xlabel=False)
         ax.set_xlabel("formulas solved", color=INK_2, fontsize=8)
         for s in solvers:
-            ts = sorted(r["time_s"] for r in rows if r["solver"] == s and r["k"] == k
-                        and r["status"] in ("SAT", "UNSAT") and r["time_s"])
+            # a run reported as 0 s still counts as solved: drawn at 1 microsecond
+            ts = sorted(max(r["time_s"] or 0, 1e-6) for r in rows if r["solver"] == s and r["k"] == k
+                        and r["status"] in ("SAT", "UNSAT"))
             if ts:
                 ax.plot(range(1, len(ts) + 1), ts, color=colors[s], linewidth=2, label=s)
     _legend(fig, solvers, colors)
     save(fig, "cactus")
 
     # 4. overview: headline metrics (rows) at the largest n of each k (columns)
-    headline = [m for m in ("solve_time", "tree_nodes", "lemmas_logged", "core_lemmas",
-                            "removed_share") if any(r[f"median_{m}"] for r in summary)]
+    headline = [m for m in ("solve_time", "tree_nodes", "lemmas_logged", "core_lemmas", "removed_share")
+                if any(r[f"median_{m}"] if m not in KEEP_ZEROS else r[f"median_{m}"] is not None
+                       for r in summary)]
     fig, axes = _grid(plt, len(headline), len(ks), "Overview: largest n of each k")
     for i, name in enumerate(headline):
         _, title, unit, _, log = METRICS[name]
@@ -487,16 +628,90 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
             ax = axes[i][j]
             n = ns[k][-1]
             _style(ax, f"k = {k}, n = {n}" if i == 0 else "",
-                   f"{title.split(' (')[0].lower()}{' (log)' if log else ''}" if j == 0 else None,
+                   f"{title.split(' (')[0].lower()}{SCALE_TEXT[log]}" if j == 0 else None,
                    thresholds.get(k), log, xlabel=(i == len(headline) - 1),
                    threshold_label=(i == 0 and j == 0))
             for s in solvers:
                 _line(ax, series(f"median_{name}", k, n, s), colors[s], s, log)
-            if not log:
-                ax.set_ylim(-0.03, 1.03)
+            if log == "linear":
+                ax.set_ylim(*_linear_ylim(name))
+            _floor(ax, log)
     _legend(fig, solvers, colors)
     save(fig, "overview")
+
+    # 5. removed_share_overall: per (k, n), per logger, pooled over the formulas verified for
+    #    every logger at that n (removed_by_n)
+    by_n = removed_by_n(rows, solvers)
+    if by_n:
+        fig, axes = _grid(plt, len(ks), ncols,
+                          "Logged lemmas removed by drat-trim, per n (UNSAT formulas verified for every logger)",
+                          panel_w=max(4.0, 1.1 * len(solvers) + 1.5))
+        for i, k in enumerate(ks):
+            for j in range(ncols):
+                ax = axes[i][j]
+                if j >= len(ns[k]) or (k, ns[k][j]) not in by_n:
+                    ax.set_visible(False)
+                    continue
+                n = ns[k][j]
+                cell = by_n[(k, n)]
+                _style(ax, f"k = {k}, n = {n} ({cell['formulas']} formulas)",
+                       "% of logged lemmas" if j == 0 else None, None, False, xlabel=False)
+                shown = [s for s in solvers if s in cell["pct"]]
+                for x, s in enumerate(shown):
+                    pct = cell["pct"][s]
+                    ax.bar(x, pct, width=0.6, color=colors[s])
+                    ax.annotate(f"{pct:.1f}%", xy=(x, pct), xytext=(0, 3), textcoords="offset points",
+                                ha="center", va="bottom", fontsize=8, color=INK)
+                ax.set_xticks(range(len(shown)))
+                ax.set_xticklabels(shown, rotation=20, ha="right", fontsize=8, color=INK_2)
+                ax.set_xlim(-0.6, max(len(shown), 1) - 0.4)
+                ax.set_ylim(0, 105)
+                ax.grid(False, axis="x")
+        _finish(fig, plot_dir / "removed_share_overall.png", header_in=0.4)   # no legend: the bars are named
+        plt.close(fig)
+        written.append(plot_dir / "removed_share_overall.png")
     return written
+
+
+def removed_by_n(rows, solvers):
+    """(k, n) -> {"formulas": count, "pct": {solver: % removed}}: for each logger,
+    100 * (1 - sum core / sum logged) over the same formulas for every logger: those at (k, n)
+    that every logger which ran at (k, n) proved UNSAT and drat-trim verified. Each proof weighs
+    by its size, unlike the medians. A logger that sat out (k, n) altogether isn't shown there;
+    one that ran some of it restricts the formulas for all. (k, n) without such formulas is
+    left out."""
+    by_cell = {}
+    for r in rows:
+        if r["solver"] in solvers:
+            by_cell.setdefault((r["k"], r["n"]), {}).setdefault(r["id"], {})[r["solver"]] = r
+    out = {}
+    for (k, n), formulas in sorted(by_cell.items()):
+        present = [s for s in solvers if any(s in d for d in formulas.values())]
+        ids = [i for i, d in formulas.items()
+               if all(s in d and d[s]["status"] == "UNSAT" and _verified(d[s]) and d[s].get("logged_lemmas")
+                      for s in present)]
+        if not ids:
+            continue
+        pct = {}
+        for s in present:
+            logged = sum(formulas[i][s]["logged_lemmas"] for i in ids)
+            core = sum(formulas[i][s]["core_lemmas"] for i in ids)
+            pct[s] = 100 * (1 - core / logged)
+        out[(k, n)] = {"formulas": len(ids), "pct": pct}
+    return out
+
+
+def print_removed_by_n(by_n, solvers):
+    if not by_n:
+        return
+    w = max(len(s) for s in solvers)
+    cells = sorted(by_n)
+    print("\nlemmas removed by drat-trim, per n (formulas verified for every logger at that n):")
+    print(f"{'logger':<{w}}  " + " ".join(f"{f'k{k} n{n}':>10}" for k, n in cells))
+    print(f"{'formulas':<{w}}  " + " ".join(f"{by_n[c]['formulas']:>10}" for c in cells))
+    for s in solvers:
+        print(f"{s:<{w}}  " + " ".join(f"{by_n[c]['pct'][s]:>9.1f}%" if s in by_n[c]["pct"] else f"{'-':>10}"
+                                        for c in cells))
 
 
 # --------------------------------------------------------------------------
@@ -548,7 +763,13 @@ def main():
     write_csv(out_dir / "metrics.csv", rows)
     write_csv(out_dir / "summary.csv", summary)
 
-    print_overall(overall(rows, solvers))
+    print_overall(overall(rows, solvers), common_overall(rows, solvers))
+    by_n = removed_by_n(rows, solvers)
+    print_removed_by_n(by_n, solvers)
+    if by_n:
+        write_csv(out_dir / "removed_by_n.csv",
+                  [{"k": k, "n": n, "solver": s, "formulas": c["formulas"], "removed_pct": round(p, 4)}
+                   for (k, n), c in sorted(by_n.items()) for s, p in c["pct"].items()])
     if args.verify:
         checked = [r for r in rows if "verdict" in r]
         bad = [r for r in checked if r["verdict"] == "FAILED"]

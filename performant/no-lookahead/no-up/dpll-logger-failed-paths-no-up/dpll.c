@@ -14,32 +14,44 @@
 #include <stdlib.h>
 
 #include "dpll_skeleton.h"
+#include "proof_comments.h"
 #include "proof_logger.h"
 
 typedef struct {
     ProofLogger logger;
     ProofWriter *proof;
+    const Formula *formula;
 } FailedPaths;
 
+/* The skeleton tries x before -x, so a positive last literal means this was the first child
+ * tried; the second child follows by unit propagation. Only the first is logged. */
+static bool logged(const Lit *path, uint32_t path_len) {
+    return path_len == 0 || lit_is_pos(path[path_len - 1]);
+}
+
+/* Log the negated path, after its comment (written if logged). */
 static void log_path(FailedPaths *self, const Lit *path, uint32_t path_len) {
-    /* The skeleton tries x before -x, so a positive last literal means this was the
-     * first child tried; the second child follows by unit propagation. */
-    if (path_len == 0 || lit_is_pos(path[path_len - 1])) {
+    if (logged(path, path_len)) {
         for (uint32_t i = 0; i < path_len; i++) pw_lit(self->proof, lit_neg(path[i]));
         pw_end(self->proof);
     }
 }
 
 static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t path_len, uint32_t clause) {
-    (void)clause;
-    log_path((FailedPaths *)logger, path, path_len);
+    FailedPaths *self = (FailedPaths *)logger;
+    const Formula *f = self->formula;
+    if (logged(path, path_len))
+        pc_fp_conflict(self->proof, path, path_len, f->lits + f->start[clause], f->start[clause + 1] - f->start[clause]);
+    log_path(self, path, path_len);
     return NULL;
 }
 
 static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                                      void *ref_pos, void *ref_neg) {
-    (void)lit, (void)ref_pos, (void)ref_neg;
-    log_path((FailedPaths *)logger, path, path_len);
+    (void)ref_pos, (void)ref_neg;
+    FailedPaths *self = (FailedPaths *)logger;
+    if (logged(path, path_len)) pc_fp_branch(self->proof, path, path_len, lit);
+    log_path(self, path, path_len);
     return NULL;
 }
 
@@ -55,7 +67,6 @@ static double skipped_resolution_rate(void *self) {
 }
 
 static void *make_logger(const Formula *formula, ProofWriter *proof) {
-    (void)formula;
     FailedPaths *self = calloc(1, sizeof *self);
     if (!self) exit(1);
     self->logger.base.export_proof = export_proof;
@@ -63,6 +74,8 @@ static void *make_logger(const Formula *formula, ProofWriter *proof) {
     self->logger.conflict_base_case = conflict_base_case;
     self->logger.conflict_inductive_case = conflict_inductive_case;
     self->proof = proof;
+    self->formula = formula;
+    pc_fp_header(proof);
     return self;
 }
 
