@@ -14,6 +14,8 @@
  *
  * When a branch is found UNSAT, the solver logs the negation of the decision literals
  * on the current path, unless that branch is the second child tried at its parent.
+ * Only the negations of the first-branch (positive) decisions are written: the negative
+ * ones follow by unit propagation from the first branches' lemmas.
  * Each logged clause is RUP:
  *   - conflict leaf: setting the path literals and unit propagating reproduces the conflict;
  *   - inner node: the first child's clause forces -x under the path, which puts the
@@ -68,7 +70,11 @@ static void write_clause(ProofWriter *proof, LogKind kind, Lit lit, Lit x, const
     case LOG_FAILED_LIT: pc_fp_failed_literal(proof, path, path_len, lit, clause, clause_len); break;
     case LOG_HYPER_BINARY: pc_fp_hyper_binary(proof, path, path_len, lit, x); break;
     }
-    for (uint32_t i = 0; i < path_len; i++) pw_lit(proof, lit_neg(path[i]));
+    /* Only the first-branch (positive) decisions: a negative decision -x is the second child of x,
+     * whose lemma, written before this subtree, forces -x given the positive decisions above it,
+     * so the checker recovers it by unit propagation. */
+    for (uint32_t i = 0; i < path_len; i++)
+        if (lit_is_pos(path[i])) pw_lit(proof, lit_neg(path[i]));
     if (kind == LOG_FAILED_LIT || kind == LOG_HYPER_BINARY) pw_lit(proof, lit_neg(lit));
     if (kind == LOG_HYPER_BINARY) pw_lit(proof, x);
     pw_end(proof);

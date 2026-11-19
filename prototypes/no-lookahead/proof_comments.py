@@ -36,7 +36,7 @@ def _clause(clause):
 
 # Failed paths --------------------------------------------------------------------------------
 
-FAILED_PATHS_HEADER = "c failed paths proof: each lemma negates the decisions of a refuted node\n"
+FAILED_PATHS_HEADER = "c failed paths proof: each lemma negates the first-branch decisions of a refuted node\n"
 
 
 def fp_conflict(path, clause):

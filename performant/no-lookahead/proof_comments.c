@@ -96,7 +96,7 @@ static void put_clause(ProofWriter *w, const Lit *clause, uint32_t len) {
 
 void pc_fp_header(ProofWriter *w) {
     if (!w->file) return;
-    put_str(w, "c failed paths proof: each lemma negates the decisions of a refuted node\n");
+    put_str(w, "c failed paths proof: each lemma negates the first-branch decisions of a refuted node\n");
 }
 
 void pc_fp_conflict(ProofWriter *w, const Lit *path, uint32_t path_len, const Lit *clause, uint32_t clause_len) {

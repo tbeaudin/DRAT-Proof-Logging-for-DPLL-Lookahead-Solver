@@ -20,7 +20,11 @@ When a branch is found UNSAT, the solver logs the negation of the decision
 literals on the current path, unless that branch is the second child tried at
 its parent. For example, with decisions v1=1, v2=0, v3=1 it logs
 
-    -1 2 -3 0
+    -1 -3 0
+
+The negation of the path would be -1 2 -3; the 2 is left out because v2=0 is a second
+branch: the first branch's lemma -1 -2, written before, forces v2=0 once v1=1, so
+the checker recovers it by unit propagation (see written).
 
 Each logged clause is RUP, so the proof is valid DRAT:
   * conflict leaf: setting the path literals and unit propagating over the
@@ -59,12 +63,22 @@ import proof_comments
 from proof_logger import Lemma, ProofLogger
 
 
+def written(path):
+    """The clause written for a refuted node at `path`: the negations of its first-branch
+    (positive) decisions only. A negative decision -x is always the second child of x, whose
+    lemma (the negated first-branch decisions above it, and -x) was written before anything in
+    this subtree: given the positive decisions it forces -x, so the checker gets the whole path
+    back by unit propagation, and -(-x) would be a redundant literal."""
+    return [-d for d in path if d > 0]
+
+
 class FailedPaths(ProofLogger):
     """A ProofLogger (see ../proof_logger.py) that logs the root, each failed path
     that was tried first at its parent, each failed literal and each hyper binary resolvent."""
 
     def __init__(self):
-        self.lemmas = []  # (comment, clause) of each logged clause, in the order they were derived
+        # (comment, clause written, Lemma or None) of each logged clause, in the order derived
+        self.lemmas = []
 
     def log(self, path, comment):
         # Negation of the branching literals on this path.
@@ -72,7 +86,7 @@ class FailedPaths(ProofLogger):
         # The skeleton tries x before -x, so a positive last literal means this
         # was the first child tried; the second child follows by unit propagation.
         if not path or path[-1] > 0:
-            self.lemmas.append((comment, lemma))
+            self.lemmas.append((comment, written(path), None))
         return lemma
 
     def conflict_base_case(self, path, clause, trail, reason):
@@ -84,12 +98,14 @@ class FailedPaths(ProofLogger):
     def failed_literal(self, path, lit, conflict, trail, reason):
         # Skips the filter in log: the first-child test doesn't apply to a failed literal.
         lemma = [-l for l in path] + [-lit]
-        self.lemmas.append((proof_comments.fp_failed_literal(path, lit, conflict), lemma))
+        self.lemmas.append((proof_comments.fp_failed_literal(path, lit, conflict), written(path) + [-lit], None))
         return lemma
 
     def hyper_binary(self, path, lit, x, trail, reason):
+        # The solver propagates with the whole clause (so the search doesn't change); the proof
+        # gets it without the second-branch decisions, see written.
         lemma = Lemma([-l for l in path] + [-lit, x])
-        self.lemmas.append((proof_comments.fp_hyper_binary(path, lit, x), lemma))
+        self.lemmas.append((proof_comments.fp_hyper_binary(path, lit, x), written(path) + [-lit, x], lemma))
         return lemma
 
     def view_refutation_clause(self, refutation):
@@ -97,11 +113,11 @@ class FailedPaths(ProofLogger):
 
     def export_proof(self, refutation, proof):
         proof.write(proof_comments.FAILED_PATHS_HEADER)
-        for comment, lemma in self.lemmas:
-            if isinstance(lemma, Lemma) and not lemma.used:
+        for comment, clause, lemma in self.lemmas:
+            if lemma is not None and not lemma.used:
                 continue  # no logged clause was derived through it
             proof.write(comment)
-            proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
+            proof.write(" ".join([str(lit) for lit in clause] + ["0"]) + "\n")
 
     def skipped_resolution_rate(self):
         # dummy value for failed path solver

@@ -8,7 +8,11 @@ When a branch is found UNSAT, the solver logs the negation of the decision
 literals on the current path, unless that branch is the second child tried at
 its parent. For example, with decisions v1=1, v2=0, v3=1 it logs
 
-    -1 2 -3 0
+    -1 -3 0
+
+The negation of the path would be -1 2 -3; the 2 is left out because v2=0 is a second
+branch: the first branch's lemma -1 -2, written before, forces v2=0 once v1=1, so
+the checker recovers it by unit propagation (see written).
 
 Each logged clause is RUP, so the proof is valid DRAT:
   * conflict leaf: the path itself falsifies a clause of the formula, so
@@ -45,12 +49,22 @@ from dpll_skeleton import main
 import proof_comments
 
 
+def written(path):
+    """The clause written for a refuted node at `path`: the negations of its first-branch
+    (positive) decisions only. A negative decision -x is always the second child of x, whose
+    lemma (the negated first-branch decisions above it, and -x) was written before anything in
+    this subtree: given the positive decisions it forces -x, so the checker gets the whole path
+    back by unit propagation, and -(-x) would be a redundant literal."""
+    return [-d for d in path if d > 0]
+
+
 class FailedPaths:
     """A ProofLogger (see ../proof_logger.py) that logs the root and each failed
     path that was tried first at its parent."""
 
     def __init__(self):
-        self.lemmas = []  # (comment, clause) of each logged clause, in the order they were derived
+        # (comment, clause written, Lemma or None) of each logged clause, in the order derived
+        self.lemmas = []
 
     def log(self, path, comment):
         # Negation of the branching literals on this path.
@@ -58,7 +72,7 @@ class FailedPaths:
         # The skeleton tries x before -x, so a positive last literal means this
         # was the first child tried; the second child follows by unit propagation.
         if not path or path[-1] > 0:
-            self.lemmas.append((comment, lemma))
+            self.lemmas.append((comment, written(path), None))
         return lemma
 
     def conflict_base_case(self, path, clause):
@@ -71,9 +85,9 @@ class FailedPaths:
         # The logged clauses are the proof; for SAT formulas they are the failed
         # branches that were tried first.
         proof.write(proof_comments.FAILED_PATHS_HEADER)
-        for comment, lemma in self.lemmas:
+        for comment, clause, _ in self.lemmas:
             proof.write(comment)
-            proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
+            proof.write(" ".join([str(lit) for lit in clause] + ["0"]) + "\n")
 
     def skipped_resolution_rate(self):
         # Every inner node logs a new lemma: nothing is ever skipped.
