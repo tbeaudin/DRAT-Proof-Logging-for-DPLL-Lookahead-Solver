@@ -196,7 +196,8 @@ def edge_cases():
 
 SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}   # the environment for the C solvers
 STATS = ("tree-nodes", "tree-inner-nodes", "tree-leaves", "logged-lemmas", "proof-literals",
-         "failed-literals", "probes", "propagations", "hbr-clauses")
+         "failed-literals", "probes", "propagations", "hbr-clauses",
+         "hbr-used")
 
 
 def prototype_stdout(model, logger):
@@ -241,11 +242,11 @@ def check_invariants(label, verdict, stats, proof_text):
         if nodes != 2 * inner + 1 or leaves != inner + 1:   # a full binary tree
             problems.append(f"not a full binary tree: {nodes} nodes, {inner} inner, {leaves} leaves")
         # failed paths: one lemma per first child, plus the root, plus each failed literal,
-        # plus each hyper binary resolvent
-        hbr = int(stats["hbr-clauses"])
+        # plus each hyper binary resolvent the proof needs
+        hbr = int(stats["hbr-used"])
         if label.startswith("failed-paths") and lemmas != inner + 1 + failed + hbr:
             problems.append(f"{lemmas} lemmas, expected {inner} inner + 1 + {failed} failed literals"
-                            f" + {hbr} hyper binary resolvents")
+                            f" + {hbr} used hyper binary resolvents")
     return problems
 
 

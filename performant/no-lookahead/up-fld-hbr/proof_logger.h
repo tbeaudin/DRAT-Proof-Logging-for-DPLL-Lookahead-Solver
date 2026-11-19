@@ -21,8 +21,19 @@
 #include "dpll_cli.h"
 #include "propagate.h"
 
+/* The clauses learned by hyper binary resolution, the prototype's Lemma objects. They're
+ * numbered from 0 in the order hyper_binary is called. The skeleton sets used[lemma] once some
+ * clause the proof keeps is derived through it (see "Writing only the lemmas the proof needs"
+ * in the prototype's dpll_skeleton.py); a logger writes only those, where it learned them. */
+typedef struct {
+    uint8_t *used;   /* lemma -> the proof needs it */
+    uint32_t n;      /* lemmas learned so far */
+} Lemmas;
+
 typedef struct ProofLogger {
     LoggerBase base;
+    /* Set by the skeleton before the search; read by export_proof. */
+    const Lemmas *lemmas;
     /* The decisions on `path`, extended by unit propagation, falsify clause number
      * `clause`. state->trail and state->reason are the prototype's `trail` and `reason`.
      * Returns a refutation for `path`. */
@@ -45,8 +56,10 @@ typedef struct ProofLogger {
      * reason clause, which has at least two literals the probe falsified. In `state`, `lit` is
      * recorded as a decision, and the probe is still assigned. Writes the clause to learn to
      * `out` and returns its length: it contains -lit and x, and every other literal is false
-     * under the current assignment. The logger must make it part of the proof before the
-     * solver uses it, as a clause like the formula's. `out` has room for nvars + 2 literals. */
+     * under the current assignment. The solver then uses it as a clause like the formula's.
+     * It's lemma number lemmas->n (see Lemmas): the logger keeps it in the order learned and
+     * writes it only if lemmas->used says so, in that position. `out` has room for
+     * nvars + 2 literals. */
     uint32_t (*hyper_binary)(struct ProofLogger *self, const Lit *path, uint32_t path_len, Lit lit,
                              uint32_t x_pos, const UpState *state, Lit *out);
 } ProofLogger;

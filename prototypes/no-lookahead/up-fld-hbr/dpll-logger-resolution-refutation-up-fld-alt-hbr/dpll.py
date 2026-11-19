@@ -37,7 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
-from proof_logger import FailedLit, ProofLogger, UnitProp
+from proof_logger import FailedLit, Lemma, ProofLogger, UnitProp
 
 
 class ProofNode:
@@ -120,9 +120,9 @@ class ResolutionRefutation(ProofLogger):
         return F
 
     def hyper_binary(self, path, lit, x, trail, reason):
-        D = analyze(reason[x].clause, trail, reason)
-        self.lemmas.append(D.clause)
-        return D.clause
+        D = Lemma(analyze(reason[x].clause, trail, reason).clause)
+        self.lemmas.append(D)
+        return D
 
     def view_refutation_clause(self, refutation):
         if refutation is None:
@@ -130,10 +130,11 @@ class ResolutionRefutation(ProofLogger):
         return refutation.clause
 
     def export_proof(self, proof_root, proof_file):
-        """Write the hyper binary lemmas, then close the root and write the derived clauses of the
-        proof tree, parents first."""
+        """Write the used hyper binary lemmas (see ../dpll_skeleton.py), then close the root and
+        write the derived clauses of the proof tree, parents first."""
         for clause in self.lemmas:
-            proof_file.write(" ".join(str(lit) for lit in clause) + " 0\n")
+            if clause.used:
+                proof_file.write(" ".join(str(lit) for lit in clause) + " 0\n")
         if proof_root is None:  # SAT: no refutation to write
             return
         proof_root = self.close([], proof_root)

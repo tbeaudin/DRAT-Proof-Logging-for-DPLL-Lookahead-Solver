@@ -21,6 +21,8 @@
  *                                                  before it (0 without it)
  *              c hbr-clauses <n>                   clauses learned by hyper binary resolution
  *                                                  (0 without it)
+ *              c hbr-used <n>                      of those, the ones the proof needs, which
+ *                                                  are the only ones written (0 without it)
  *     exit     10 = SAT, 20 = UNSAT
  *     PROOF    DRAT proof. Omit it to skip formatting and writing; counts are unaffected.
  */
@@ -41,6 +43,7 @@ typedef struct {
     uint64_t probes;
     uint64_t propagations;
     uint64_t hbr_clauses;      /* clauses learned by hyper binary resolution */
+    uint64_t hbr_used;         /* of those, how many the proof needs (and writes) */
 } SearchStats;
 
 /* What every family's ProofLogger starts with: the calls the command line makes. */

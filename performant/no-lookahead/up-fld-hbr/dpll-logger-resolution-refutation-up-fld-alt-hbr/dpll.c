@@ -5,9 +5,10 @@
  *
  * It's ../../up-fld/dpll-logger-resolution-refutation-up-fld-alt plus the clauses learned by
  * hyper binary resolution: D = analyze(reason of x), which stops at failed literals' negations
- * as every analyze here does, so it's derived from clauses the checker has and is written at
- * once. From then on it's a clause like the formula's. Its failed literals are closed with
- * the others, when their node is refuted.
+ * as every analyze here does, so it's derived from clauses the checker has. From then on it's
+ * a clause like the formula's. Its failed literals are closed with the others, when their node
+ * is refuted. The lemmas are kept, and export_proof writes the ones the skeleton marks used
+ * (lemmas->used, see proof_logger.h), in the order learned, before the proof tree.
  *
  * A failed literal is treated as an implicit branch whose `lit` side its refutation F closed:
  *   - analyze() stops at the negation of a failed literal, as at a decision, so the clauses of
@@ -47,6 +48,10 @@ typedef struct {
     uint32_t npending, cap;
     uint64_t inductive_calls;   /* calls to conflict_inductive_case */
     uint64_t skipped;           /* of those, how many reused a child's node */
+    int32_t *lemma_lits;        /* the lemmas' literals (dense), one after the other */
+    size_t nlits, lits_cap;
+    size_t *lemma_end;          /* lemma -> where its literals end in lemma_lits */
+    uint32_t nlemmas, lemmas_cap;
 } ResolutionRefutation;
 
 static Analyzer *analyzer(ResolutionRefutation *self, const UpState *state) {
@@ -131,8 +136,22 @@ static uint32_t hyper_binary(ProofLogger *logger, const Lit *path, uint32_t path
     Lit x = state->trail[x_pos];
     ProofNode *node = analyze_prefix(analyzer(self, state), self->tree, state, state->reason[lit_var(x)], x_pos,
                                      false);
-    pt_write(node, self->proof);   /* no parents: only the clause itself */
-    for (uint32_t i = 0; i < node->len; i++) out[i] = lit_from_dense(node->lits[i]);
+    /* Kept for export_proof, as lemma number nlemmas (lemmas->n). */
+    if (self->nlemmas == self->lemmas_cap) {
+        self->lemmas_cap = self->lemmas_cap ? 2 * self->lemmas_cap : 1024;
+        self->lemma_end = realloc(self->lemma_end, self->lemmas_cap * sizeof *self->lemma_end);
+        if (!self->lemma_end) exit(1);
+    }
+    if (self->nlits + node->len > self->lits_cap) {
+        while (self->nlits + node->len > self->lits_cap) self->lits_cap = self->lits_cap ? 2 * self->lits_cap : 1u << 14;
+        self->lemma_lits = realloc(self->lemma_lits, self->lits_cap * sizeof *self->lemma_lits);
+        if (!self->lemma_lits) exit(1);
+    }
+    for (uint32_t i = 0; i < node->len; i++) {
+        self->lemma_lits[self->nlits++] = node->lits[i];
+        out[i] = lit_from_dense(node->lits[i]);
+    }
+    self->lemma_end[self->nlemmas++] = self->nlits;
     uint32_t n = node->len;
     pt_discard(self->tree, node);
     return n;
@@ -143,8 +162,15 @@ static bool refutation_contains(ProofLogger *logger, void *refutation, Lit lit) 
     return pt_contains(refutation, lit_dense(lit));
 }
 
+/* Write the used lemmas, then close the root and write the proof tree. */
 static void export_proof(void *logger, void *refutation, ProofWriter *proof) {
     ResolutionRefutation *self = logger;
+    const uint8_t *used = self->logger.lemmas->used;
+    for (size_t l = 0, begin = 0; l < self->nlemmas; begin = self->lemma_end[l++]) {
+        if (!used[l]) continue;   /* no clause of the proof was derived through it */
+        for (size_t i = begin; i < self->lemma_end[l]; i++) pw_dense(proof, self->lemma_lits[i]);
+        pw_end(proof);   /* never empty: it has -lit and x */
+    }
     if (!refutation) return;   /* SAT: no refutation to write */
     pt_export(close_node(self, 0, 0, refutation), proof);
 }

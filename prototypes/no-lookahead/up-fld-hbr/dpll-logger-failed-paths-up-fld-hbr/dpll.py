@@ -11,7 +11,8 @@ at once, and the solver propagates with it from then on. It's RUP: setting the p
 literals, l and -x, unit propagation over what was logged before (the failed literal and
 hyper binary lemmas of this node and its ancestors included) recovers the node's assignment,
 then replays the probe of l, which forces x: a conflict. Every lemma that later relies on
-it (through a propagation or a probe that uses it) is logged after it.
+it (through a propagation or a probe that uses it) is logged after it. Only the hyper binary
+lemmas the skeleton marks used are written (see ../dpll_skeleton.py), in their place.
 
 The rest is as in failed paths with failed literal detection:
 
@@ -54,7 +55,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
-from proof_logger import ProofLogger
+from proof_logger import Lemma, ProofLogger
 
 
 class FailedPaths(ProofLogger):
@@ -86,7 +87,7 @@ class FailedPaths(ProofLogger):
         return lemma
 
     def hyper_binary(self, path, lit, x, trail, reason):
-        lemma = [-l for l in path] + [-lit, x]
+        lemma = Lemma([-l for l in path] + [-lit, x])
         self.lemmas.append(lemma)
         return lemma
 
@@ -95,6 +96,8 @@ class FailedPaths(ProofLogger):
 
     def export_proof(self, refutation, proof):
         for lemma in self.lemmas:
+            if isinstance(lemma, Lemma) and not lemma.used:
+                continue  # no logged clause was derived through it
             proof.write(" ".join([str(lit) for lit in lemma] + ["0"]) + "\n")
 
     def skipped_resolution_rate(self):

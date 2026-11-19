@@ -30,8 +30,28 @@ Choices (C reproduces them exactly):
   - Learning doesn't start another lookahead pass; only a failed literal does, as before.
   - A clause learned at a node is used in that node's subtree and dropped when the search
     leaves it (it may mention the node's decisions and failed literals, which are false only
-    there). The proof keeps it: a logged clause stays valid.
+    there). The proof keeps it if it was used (see below): a logged clause stays valid.
   - MOMs scores the formula's clauses only, so the decision heuristic is the up-fld one.
+
+Writing only the lemmas the proof needs
+---------------------------------------
+Most learned clauses are never needed, so a lemma (proof_logger.Lemma) is written only once it
+is marked used. Every clause the loggers write comes from a propagation that ended in a
+conflict (a conflict at a node, a failed literal, a conflict after one) or from a hyper binary
+probe, and a RUP check of it replays that propagation. It doesn't need all of it: only the
+cone of the conflict (or of x), i.e. the conflict clause and, going back along the trail, the
+reason of every literal whose negation is in a clause already in the cone. It stops at
+decisions and at failed literals, whose own clause is logged, and was checked the same way
+when it was found. So:
+  - at each conflict that becomes a refutation, the lemmas in its cone are marked used;
+  - a new lemma records the lemmas in the cone of x as its deps, and marking it used marks
+    them too (a lemma is only RUP if the lemmas its probe used are in the proof before it);
+    probes that don't fail mark nothing else, as their only effect on the proof is through
+    the lemmas they learn.
+Unit propagation is monotone, so the checker, with the formula, the logged clauses and the
+used lemmas, still propagates everything in each cone, and every check still succeeds. The
+loggers keep each used lemma where it was learned, so the order stays valid. The search
+doesn't change.
 
 Each logger's dpll.py implements the command line interface (see
 ../dpll_cli.py and benchmark/README) with
@@ -46,7 +66,7 @@ from typing import Callable
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dpll_cli
-from proof_logger import FailedLit, ProofLogger, UnitProp
+from proof_logger import FailedLit, Lemma, ProofLogger, UnitProp
 
 sys.setrecursionlimit(100000)
 
@@ -102,6 +122,28 @@ def moms(clauses, trail, variable, trail_pos, trail_neg):
     return (pos + neg) * 2 ** MOMS_K + pos * neg
 
 
+def lemmas_in_cone(clause, trail, reason):
+    """The lemmas among `clause` and the reasons it depends on under the assignment (see
+    "Writing only the lemmas the proof needs" above). `clause` is a conflict, or the reason
+    of a literal x on `trail` (x itself is true, so the walk never resolves on it)."""
+    lemmas = [clause] if isinstance(clause, Lemma) else []
+    cone = set(clause)
+    for l in reversed(trail):
+        r = reason[l]
+        if -l in cone and isinstance(r, UnitProp):  # decisions and failed literals end the walk
+            cone.update(r.clause)
+            if isinstance(r.clause, Lemma):
+                lemmas.append(r.clause)
+    return lemmas
+
+
+def mark_used(clause, trail, reason):
+    """`clause` is falsified by the assignment and the conflict becomes a logged refutation:
+    the proof needs every lemma it was propagated through."""
+    for lemma in lemmas_in_cone(clause, trail, reason):
+        lemma.mark_used()
+
+
 def hyper_binary_resolution(path, lit, start, probe_trail, probe_reason, learned, logger: ProofLogger):
     """After a probe of `lit` that didn't fail, learn the hyper binary resolvents (see above).
 
@@ -119,7 +161,9 @@ def hyper_binary_resolution(path, lit, start, probe_trail, probe_reason, learned
         if key in seen:
             continue
         seen.add(key)
-        learned.append((key, list(logger.hyper_binary(path, lit, x, probe_trail, probe_reason))))
+        lemma = logger.hyper_binary(path, lit, x, probe_trail, probe_reason)
+        lemma.deps = lemmas_in_cone(r.clause, probe_trail, probe_reason)
+        learned.append((key, lemma))
 
 
 def database(clauses, learned):
@@ -158,12 +202,14 @@ def lookahead(path, variables, trail, reason, clauses, learned, logger: ProofLog
                 conflict, probe_trail, probe_reason = propagate(db, trail + [lit], {**reason, lit: None})
                 if conflict is not None:
                     # lit failed, so -lit holds. If -lit also fails, this propagate finds the conflict.
+                    mark_used(conflict, probe_trail, probe_reason)
                     refutation = logger.failed_literal(path, lit, conflict, probe_trail, probe_reason)
                     if -lit in logger.view_refutation_clause(refutation):
                         conflict, trail, reason = propagate(db, trail + [-lit], {**reason, -lit: FailedLit(refutation)})
                         if conflict is not None:
                             # the conflict was detected before choosing a decision variable, so this is 
                             # a base case conflict
+                            mark_used(conflict, trail, reason)
                             return logger.conflict_base_case(path, conflict, trail, reason), trail, reason, None, learned
                         changed = True
                         break
@@ -189,12 +235,16 @@ def dpll(clauses, logger: ProofLogger):
     def search(path, trail, reason, learned):
         conflict, trail, reason = propagate(database(clauses, learned), trail, reason)
         if conflict is not None:
+            mark_used(conflict, trail, reason)
             return None, logger.conflict_base_case(path, conflict, trail, reason)
         free = [v for v in variables if v not in reason and -v not in reason]
         if not free:
             return set(reason), None  # every variable set, no clause falsified: SAT
         refutation, trail, reason, x, learned = lookahead(path, free, trail, reason, clauses, learned, logger)
         if refutation is not None:
+            """
+            At this point, I'd like to know which lemmas from `learned` are necessary for producing `refutation`. 
+            """
             return None, refutation
         if x is None:
             return set(reason), None
