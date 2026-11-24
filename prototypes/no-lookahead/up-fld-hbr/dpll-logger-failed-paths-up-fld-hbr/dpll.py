@@ -60,7 +60,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
 import proof_comments
-from proof_logger import Lemma, ProofLogger
+from proof_logger import HbrLemma, ProofLogger
 
 
 def written(path):
@@ -77,7 +77,7 @@ class FailedPaths(ProofLogger):
     that was tried first at its parent, each failed literal and each hyper binary resolvent."""
 
     def __init__(self):
-        # (comment, clause written, Lemma or None) of each logged clause, in the order derived
+        # (comment, clause written, HbrLemma or None) of each logged clause, in the order derived
         self.lemmas = []
 
     def log(self, path, comment):
@@ -102,9 +102,7 @@ class FailedPaths(ProofLogger):
         return lemma
 
     def hyper_binary(self, path, lit, x, trail, reason):
-        # The solver propagates with the whole clause (so the search doesn't change); the proof
-        # gets it without the second-branch decisions, see written.
-        lemma = Lemma([-l for l in path] + [-lit, x])
+        lemma = HbrLemma([-l for l in path] + [-lit, x])
         self.lemmas.append((proof_comments.fp_hyper_binary(path, lit, x), written(path) + [-lit, x], lemma))
         return lemma
 

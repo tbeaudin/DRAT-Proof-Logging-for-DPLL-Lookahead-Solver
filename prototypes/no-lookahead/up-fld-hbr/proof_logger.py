@@ -35,20 +35,17 @@ class FailedLit:
 Reason = Optional[Union[UnitProp, FailedLit]]
 
 
-class Lemma(list):
+class HbrLemma(list):
     """A clause learned by hyper binary resolution (see ProofLogger.hyper_binary).
-
-    The solver propagates with it like any clause, but the proof needs it only if some clause
-    the proof keeps is derived through it. The skeleton tracks that:
-      deps  the lemmas propagation used to force x in the probe that learned this one: the
-            proof needs them before this one can be RUP
-      used  set (with every dep, transitively) once a propagation that ends in a logged
-            refutation passes through this lemma; only used lemmas need to be written
+    An HBRLemma has the form HBRLemma{clause, deps, used}:
+        `clause` is the globally valid HBR lemma 
+        `deps` is a list of HBRLemmas that the derivation of `clause` depends on 
+        `used` tracks whether this HBRLemma may appear in the proof
     """
 
     def __init__(self, clause):
         super().__init__(clause)
-        self.deps: list["Lemma"] = []
+        self.deps: list["HbrLemma"] = []
         self.used = False
 
     def mark_used(self):
@@ -88,16 +85,16 @@ class ProofLogger(Protocol):
         Returns a refutation for path + [lit]."""
         ...
 
-    def hyper_binary(self, path: list, lit: int, x: int, trail: list, reason: dict[int, Reason]) -> Lemma:
+    def hyper_binary(self, path: list, lit: int, x: int, trail: list, reason: dict[int, Reason]) -> HbrLemma:
         """Probing `lit` under `path` (unit propagating the current assignment with `lit`, which
         didn't fail) forced `x` through reason[x], a clause with at least two literals the probe
         falsified. So -lit | x holds under the current assignment (see dpll_skeleton.py).
 
         `trail` and `reason` are as in `failed_literal`, with `lit` recorded as a decision.
 
-        Returns the clause to learn, as a Lemma: it contains -lit and x, and its other literals
+        Returns the clause to learn, as an HbrLemma: it contains -lit and x, and its other literals
         are false under the current assignment. The solver then propagates with it like any
-        clause of the formula (as UnitProp(lemma)). The logger keeps the Lemma object in the
+        clause of the formula (as UnitProp(lemma)). The logger keeps the HbrLemma object in the
         order it was learned and, at export, writes it only if `lemma.used`, in that same
         position: it is RUP with respect to the formula and the used lemmas before it."""
         ...

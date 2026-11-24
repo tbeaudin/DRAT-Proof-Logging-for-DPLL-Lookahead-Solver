@@ -46,7 +46,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
-from proof_logger import FailedLit, Lemma, ProofLogger, UnitProp
+from proof_logger import FailedLit, HbrLemma, ProofLogger, UnitProp
 import proof_comments
 
 
@@ -145,7 +145,7 @@ class ResolutionRefutation(ProofLogger):
         return F
 
     def hyper_binary(self, path, lit, x, trail, reason):
-        D = Lemma(analyze(reason[x].clause, trail, reason).clause)
+        D = HbrLemma(analyze(reason[x].clause, trail, reason).clause)
         self.lemmas.append((proof_comments.rr_hyper_binary(len(path), lit, x), D))
         return D
 
