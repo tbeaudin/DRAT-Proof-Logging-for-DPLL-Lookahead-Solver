@@ -1,6 +1,7 @@
 """
-The comments the loggers write into their DRAT proofs: one `c ...` line before each lemma,
-saying where in the search tree it comes from and why it was logged. drat-trim skips them.
+The comments the loggers write into their proofs (DRAT, or LRAT for up-fld's resolution
+refutation): one `c ...` line before each lemma, saying where in the search tree it comes
+from and why it was logged. drat-trim and lrat-trim skip them.
 
 Every function returns the whole line, newline included. The C solvers write the same text
 (performant/no-lookahead/proof_comments.c), so the proofs stay identical byte for byte.
@@ -86,6 +87,18 @@ def rr_close(depth, lit):
     """The node at depth `depth` is refuted: resolve its failed literal `lit` away (up-fld)."""
     return (f"c failed literal {lit} closed {_at(depth)}: resolve with its refutation on {abs(lit)}"
             f" (not written: unit propagation rederives it)\n")
+
+
+# up-fld writes its resolution refutation in LRAT, with the same comments but these two.
+
+RESOLUTION_LRAT_HEADER = ("c resolution refutation proof in LRAT: each lemma is a resolvent derived from the search,"
+                          " its hints the clauses it was resolved from\n")
+
+
+def rr_close_lrat(depth, lit):
+    """rr_close, for the LRAT proof: the refutation isn't written, its hints stand in for it."""
+    return (f"c failed literal {lit} closed {_at(depth)}: resolve with its refutation on {abs(lit)}"
+            f" (not written: its hints stand in for it)\n")
 
 
 def rr_hyper_binary(depth, lit, x):

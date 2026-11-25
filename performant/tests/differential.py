@@ -14,8 +14,9 @@ For every solver, what must match the prototype exactly:
     the exit code
     the tree         the number of search() calls
 
-Also, for the C solvers: every UNSAT proof verifies with drat-trim, the reported counts match
-the proof file, and the tree has the expected shape (see check_invariants).
+Also, for the C solvers: every UNSAT proof verifies with drat-trim (an LRAT proof, written by
+up-fld's resolution refutation, with lrat-trim), the reported counts match the proof file, and
+the tree has the expected shape (see check_invariants).
 
 Some random formulas have repeated literals and tautologies, which the prototypes treat in
 their own way (`1 1` isn't unit), so the C solvers must too.
@@ -102,9 +103,11 @@ def up_runner(skeleton, make_logger):
     return run
 
 
-def fld_runner(skeleton, make_logger):
+def fld_runner(skeleton, make_logger, search=None):
     """Like up_runner, but lookahead() also calls propagate, once per probe: only the calls
-    made by search() count as nodes."""
+    made by search() count as nodes. `search` replaces skeleton.dpll if the logger has its own
+    (up-fld's resolution refutation, which numbers the formula's clauses for LRAT first)."""
+    search = search or skeleton.dpll
     def run(clauses):
         nodes = [0]
         original = skeleton.propagate
@@ -115,7 +118,7 @@ def fld_runner(skeleton, make_logger):
         skeleton.propagate = counted
         try:
             logger = make_logger()
-            model, ref = skeleton.dpll(clauses, logger)
+            model, ref = search(clauses, logger)
         finally:
             skeleton.propagate = original
         return model, ref, logger, nodes[0]
@@ -148,8 +151,10 @@ def build_prototypes():
                 runners[label] = no_up_runner(skeleton, make)
             else:
                 make = getattr(module, "FailedPaths", None) or module.ResolutionRefutation
-                runner = up_runner if family == "up" else fld_runner
-                runners[label] = runner(skeleton, make)
+                if family == "up":
+                    runners[label] = up_runner(skeleton, make)
+                else:
+                    runners[label] = fld_runner(skeleton, make, getattr(module, "dpll", None))
     return runners
 
 
@@ -228,6 +233,22 @@ def lemma_lines(proof_text):
     return [l for l in proof_text.splitlines() if l.strip() and not l.startswith("c")]
 
 
+def is_lrat(proof_text):
+    """Whether a proof is LRAT: an LRAT line has a clause ID first, and an addition line two 0s
+    (after the literals, after the hints), where a DRAT line has one 0, at the end."""
+    lines = lemma_lines(proof_text)
+    if not lines:
+        return False
+    tokens = lines[0].split()
+    return (len(tokens) > 1 and tokens[1] == "d") or tokens.count("0") >= 2
+
+
+def lemma_literals(line, lrat):
+    """The literals of a lemma: in LRAT, those between the ID and the first 0."""
+    tokens = line.split()
+    return tokens[1:tokens.index("0", 1)] if lrat else tokens[:-1]
+
+
 def check_invariants(label, verdict, stats, proof_text):
     """The shape of the tree, and the counts against the proof file. Returns problems."""
     problems = []
@@ -239,7 +260,8 @@ def check_invariants(label, verdict, stats, proof_text):
     lines = lemma_lines(proof_text)
     if lemmas != len(lines):
         problems.append(f"logged-lemmas {lemmas} but the proof has {len(lines)} lines")
-    literals = sum(len(l.split()) - 1 for l in lines)
+    lrat = is_lrat(proof_text)
+    literals = sum(len(lemma_literals(l, lrat)) for l in lines)
     if int(stats["proof-literals"]) != literals:
         problems.append(f"proof-literals {stats['proof-literals']} but the proof has {literals}")
     if verdict == "s UNSATISFIABLE":
@@ -258,6 +280,20 @@ def find_drat_trim():
     if os.environ.get("DRAT_TRIM"):
         return os.environ["DRAT_TRIM"]
     return str(REPO / "bin" / "drat-trim")
+
+
+def find_lrat_trim():
+    if os.environ.get("LRAT_TRIM"):
+        return os.environ["LRAT_TRIM"]
+    return str(REPO / "bin" / "lrat-trim")
+
+
+def lrat_trim(binary, cnf, proof):
+    """lrat-trim exits with 20 once it has checked a proof of the empty clause (or the input has
+    the empty clause)."""
+    proc = subprocess.run([binary, str(cnf), str(proof)], capture_output=True, timeout=130)
+    out = proc.stdout.decode(errors="replace")
+    return proc.returncode == 20 and "s VERIFIED" in out
 
 
 def drat_trim(binary, cnf, proof):
@@ -287,6 +323,9 @@ def main():
     checker = find_drat_trim()
     if not Path(checker).exists():
         sys.exit(f"drat-trim not found at {checker}: run 'make' at the repo root or set DRAT_TRIM")
+    lrat_checker = find_lrat_trim()
+    if not Path(lrat_checker).exists():
+        sys.exit(f"lrat-trim not found at {lrat_checker}: run 'make' at the repo root or set LRAT_TRIM")
     OUT.mkdir(exist_ok=True)
     runners = build_prototypes()
     edges = edge_cases()
@@ -363,17 +402,20 @@ def main():
 
             if model is None:
                 tally["unsat"] += 1
-                # The solver's input may have no header, on purpose; drat-trim needs one.
+                # The solver's input may have no header, on purpose; drat-trim and lrat-trim need
+                # one. The clauses keep their order, so their LRAT IDs.
                 nvars = max((abs(l) for c in clauses for l in c), default=0)
                 checked = OUT / f"{safe}.checked.cnf"
                 checked.write_text(f"p cnf {nvars} {len(clauses)}\n"
                                    + "".join(" ".join(map(str, c)) + " 0\n" for c in clauses))
-                ok = drat_trim(checker, checked, proof)
+                lrat = is_lrat(c_proof)
+                ok = (lrat_trim(lrat_checker, checked, proof) if lrat
+                      else drat_trim(checker, checked, proof))
                 checked.unlink()
                 if ok:
                     tally["verified"] += 1
                 else:
-                    fail("drat-trim rejected the proof")
+                    fail(f"{'lrat-trim' if lrat else 'drat-trim'} rejected the proof")
             cnf.unlink()
             proof.unlink()
 

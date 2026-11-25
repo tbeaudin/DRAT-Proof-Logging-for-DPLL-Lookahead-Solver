@@ -3,13 +3,18 @@
 Measure and plot the DPLL loggers in a random-k-sat.py run.
 
     python benchmark/visualize-benchmarks.py <run>             # metrics + plots
-    python benchmark/visualize-benchmarks.py <run> --verify    # + drat-trim
+    python benchmark/visualize-benchmarks.py <run> --verify    # + drat-trim / lrat-trim
+
+--verify checks each proof with the checker for its format: a DRAT proof (<formula>.drat, from
+failed paths) with drat-trim, an LRAT proof (<formula>.lrat, from up-fld's resolution
+refutation) with lrat-trim, and times the check.
 
 Reads   <run>/results.csv, <run>/run.json, <run>/cnf/, <run>/proofs/<logger>/
-Writes  <run>/metrics.csv   one row per (formula, logger), with drat-trim results (--verify)
-        <run>/trimmed-proofs/<logger>/<formula>.drat
-                            with --verify: each verified proof as drat-trim trimmed it,
-                            only the lemmas it needed (drat-trim -l; no comments)
+Writes  <run>/metrics.csv   one row per (formula, logger), with the checker's results (--verify)
+        <run>/trimmed-proofs/<logger>/<formula>.drat or .lrat
+                            with --verify: each verified proof as its checker trimmed it,
+                            only the lemmas it needed (drat-trim -l, or lrat-trim's output
+                            proof, in ASCII; no comments)
         <run>/summary.csv   one row per (logger, k, n, m): counts and medians
         <run>/plots/*.png   one figure per metric, see METRICS
         With --solvers A B, the same files go in <run>/subsets/A+B/ instead.
@@ -31,17 +36,18 @@ one line per logger, the median at each clause/variable ratio)
                       placeholder 0, so it isn't plotted)
     lemmas_logged     lemmas in the DRAT proof              UNSAT
     proof_literals    literals in the DRAT proof            UNSAT
-    core_lemmas       lemmas drat-trim needed (core)        UNSAT           --verify
-    lemmas_removed    logged - core: lemmas drat-trim       UNSAT           --verify
+    core_lemmas       lemmas the checker needed (core)      UNSAT           --verify
+    lemmas_removed    logged - core: lemmas the checker     UNSAT           --verify
                       found unnecessary
     removed_share     100 * lemmas_removed / lemmas_logged: UNSAT           --verify
-                      % of logged lemmas drat-trim removed
-    check_time        drat-trim verification time (s)       UNSAT           --verify
+                      % of logged lemmas the checker removed
+    check_time        checking time (s): drat-trim for      UNSAT           --verify
+                      DRAT, lrat-trim for LRAT (checker column)
 
 Also: phase_transition (P(UNSAT) by ratio), cactus (formulas solved within a
 time limit), overview (the headline metrics at the largest n of each k), and
 removed_share_overall (--verify: one panel per k and n, per logger the % of its
-logged lemmas drat-trim removed, pooled over the formulas verified for every
+logged lemmas the checker removed, pooled over the formulas verified for every
 logger at that n; the same numbers are printed and written to removed_by_n.csv).
 
 Every logger at a ratio is compared on the same formulas, so one that times out
@@ -81,7 +87,7 @@ THRESHOLDS = {2: 1.0, 3: 4.267, 4: 9.931, 5: 21.117, 6: 43.37, 7: 87.79}
 #             error) counts as infinitely slow, which keeps the median exact
 #   finished  the formulas every logger attempting this ratio solved
 #   unsat     the formulas every logger attempting this ratio proved UNSAT
-#   verified  of those, the ones drat-trim verified for every logger (--verify)
+#   verified  of those, the ones the checker (drat-trim, lrat-trim) verified for every logger (--verify)
 # scale: "log", "symlog" (a count, where 0 is a real value: linear below 1, log above), or
 # "linear".
 METRICS = {
@@ -96,16 +102,18 @@ METRICS = {
                            "skipped / inductive steps", "finished", "linear"),
     "lemmas_logged": ("logged_lemmas", "Lemmas logged", "lemmas", "unsat", "symlog"),
     "proof_literals": ("proof_literals", "Proof size", "literals", "unsat", "symlog"),
-    "core_lemmas": ("core_lemmas", "Core lemmas (drat-trim)", "lemmas", "verified", "symlog"),
-    "lemmas_removed": ("removed_lemmas", "Lemmas removed by drat-trim", "lemmas", "verified", "symlog"),
-    "removed_share": ("removed_pct", "Logged lemmas removed by drat-trim",
+    "core_lemmas": ("core_lemmas", "Core lemmas (drat-trim / lrat-trim)", "lemmas", "verified", "symlog"),
+    "lemmas_removed": ("removed_lemmas", "Lemmas removed by drat-trim / lrat-trim", "lemmas", "verified",
+                       "symlog"),
+    "removed_share": ("removed_pct", "Logged lemmas removed by drat-trim / lrat-trim",
                       "% of logged lemmas", "verified", "linear"),
-    "check_time": ("check_s", "drat-trim verification time", "seconds", "unsat", "log"),
+    "check_time": ("check_s", "Proof checking time (drat-trim for DRAT, lrat-trim for LRAT)", "seconds",
+                   "unsat", "log"),
 }
 POOL_TEXT = {"time": "all formulas, unfinished runs as infinitely slow",
              "finished": "formulas every logger solved",
              "unsat": "UNSAT formulas every logger proved",
-             "verified": "UNSAT formulas drat-trim verified for every logger"}
+             "verified": "UNSAT formulas verified for every logger"}
 
 NUMERIC = ("k", "n", "m", "ratio", "distance", "step", "seed", "time_s", "wall_s", "tree_nodes",
            "failed_literals", "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate")
@@ -153,15 +161,17 @@ def load_run(run_dir):
 # Proof measurements
 # --------------------------------------------------------------------------
 
-def proof_size(path):
-    """(lemmas, literals) in a DRAT proof, ignoring deletion and comment lines."""
+def proof_size(path, lrat=False):
+    """(lemmas, literals) in a DRAT or LRAT proof, ignoring deletion and comment lines. An LRAT
+    lemma's literals are those between its ID and the first 0, before its hints."""
     lemmas = literals = 0
     with open(path) as f:
         for line in f:
-            if line.startswith(("d", "c")) or not line.strip():
+            tokens = line.split()
+            if not tokens or line.startswith(("d", "c")) or (lrat and tokens[1] == "d"):
                 continue
             lemmas += 1
-            literals += len(line.split()) - 1
+            literals += tokens.index("0", 1) - 1 if lrat else len(tokens) - 1
     return lemmas, literals
 
 
@@ -176,7 +186,19 @@ def find_drat_trim():
     return which("drat-trim")
 
 
+def find_lrat_trim():
+    """LRAT_TRIM env var, else <repo>/bin/lrat-trim, else lrat-trim on PATH."""
+    if os.environ.get("LRAT_TRIM"):
+        return os.environ["LRAT_TRIM"]
+    candidate = REPO / "bin" / "lrat-trim"
+    if candidate.exists():
+        return str(candidate)
+    from shutil import which
+    return which("lrat-trim")
+
+
 _LEMMAS_RE = re.compile(r"^c (\d+) of (\d+) lemmas in core")
+_LRAT_CORE_RE = re.compile(r"^c trimmed (\d+) added clauses in original proof to (\d+) clauses")
 
 
 def drat_trim_check(cnf_path, proof_path, drat_trim, timeout=60, trimmed_path=None):
@@ -218,28 +240,69 @@ def drat_trim_check(cnf_path, proof_path, drat_trim, timeout=60, trimmed_path=No
             "core_lemmas": core if verdict == "VERIFIED" else None}
 
 
+def lrat_trim_check(cnf_path, proof_path, lrat_trim, timeout=60, trimmed_path=None):
+    """Check one LRAT proof with lrat-trim, the counterpart of drat_trim_check (same results).
+
+    lrat-trim checks the proof and, given an output file, writes it trimmed (in ASCII), in the
+    one call that is timed. It exits with 20 once it has checked the empty clause, after
+    "s VERIFIED". It has no time limit of its own, so the process is stopped at `timeout`.
+    core_lemmas is how many of the proof's added clauses the trimmed proof keeps.
+    """
+    command = [lrat_trim, "--ascii", str(cnf_path), str(proof_path)]
+    if trimmed_path is not None:
+        trimmed_path.parent.mkdir(parents=True, exist_ok=True)
+        trimmed_path.unlink(missing_ok=True)   # from an earlier --verify
+        command.append(str(trimmed_path))
+    start = time.perf_counter()
+    try:
+        proc = subprocess.run(command, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if trimmed_path is not None:
+            trimmed_path.unlink(missing_ok=True)
+        return {"verdict": "TIMEOUT", "check_s": timeout, "core_lemmas": None}
+    elapsed = time.perf_counter() - start
+    out = proc.stdout.decode(errors="replace")
+    verified = proc.returncode == 20 and any(l == "s VERIFIED" for l in out.splitlines())
+    verdict = "VERIFIED" if verified else "FAILED"
+    core = next((int(mt.group(2)) for l in out.splitlines() if (mt := _LRAT_CORE_RE.match(l))), None)
+    if trimmed_path is not None and verdict != "VERIFIED":
+        trimmed_path.unlink(missing_ok=True)
+    return {"verdict": verdict, "check_s": round(elapsed, 4),
+            "core_lemmas": core if verdict == "VERIFIED" else None}
+
+
+def proof_ext(row):
+    """The proof's format, as random-k-sat.py named its file: "lrat" or "drat" (runs from before
+    LRAT have no proof_format: DRAT)."""
+    return row.get("proof_format") or "drat"
+
+
 def proof_path(run_dir, row):
-    return Path(run_dir) / "proofs" / row["solver"] / f"{row['id']}.drat"
+    return Path(run_dir) / "proofs" / row["solver"] / f"{row['id']}.{proof_ext(row)}"
 
 
 def trimmed_proof_path(run_dir, row):
-    """Where --verify keeps the proof as drat-trim trimmed it."""
-    return Path(run_dir) / "trimmed-proofs" / row["solver"] / f"{row['id']}.drat"
+    """Where --verify keeps the proof as its checker trimmed it."""
+    return Path(run_dir) / "trimmed-proofs" / row["solver"] / f"{row['id']}.{proof_ext(row)}"
 
 
-def measure(run_dir, rows, verify=False, drat_trim=None, jobs=4, timeout=60):
-    """Fill in proof sizes, and with `verify` the drat-trim results, of every UNSAT row
-    with a proof. drat-trim's own lemma total counts one more than the file holds, so
-    the share removed is taken against the lemmas logged."""
+def measure(run_dir, rows, verify=False, drat_trim=None, jobs=4, timeout=60, lrat_trim=None):
+    """Fill in proof sizes, and with `verify` the checker's results, of every UNSAT row
+    with a proof: drat-trim for a DRAT proof, lrat-trim for an LRAT one (the `checker` column).
+    drat-trim's own lemma total counts one more than the file holds, so the share removed is
+    taken against the lemmas logged."""
     unsat = [r for r in rows if r["status"] == "UNSAT" and proof_path(run_dir, r).exists()]
     for r in unsat:
         if r.get("logged_lemmas") is None or r.get("proof_literals") is None:
-            r["logged_lemmas"], r["proof_literals"] = proof_size(proof_path(run_dir, r))
+            r["logged_lemmas"], r["proof_literals"] = proof_size(proof_path(run_dir, r),
+                                                                 proof_ext(r) == "lrat")
     if verify:
         def check(r):
-            return r, drat_trim_check(Path(run_dir) / "cnf" / f"{r['id']}.cnf",
-                                      proof_path(run_dir, r), drat_trim, timeout,
-                                      trimmed_proof_path(run_dir, r))
+            lrat = proof_ext(r) == "lrat"
+            r["checker"] = "lrat-trim" if lrat else "drat-trim"
+            return r, (lrat_trim_check if lrat else drat_trim_check)(
+                Path(run_dir) / "cnf" / f"{r['id']}.cnf", proof_path(run_dir, r),
+                lrat_trim if lrat else drat_trim, timeout, trimmed_proof_path(run_dir, r))
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             for r, res in pool.map(check, unsat):
                 r.update(res)
@@ -391,7 +454,7 @@ def write_csv(path, rows):
 def print_overall(table, common):
     print(f"time s: over the {len(common['finished'])} formulas every logger solved; logged: over "
           f"the {len(common['unsat'])} every logger proved UNSAT; core and removed: over the "
-          f"{len(common['verified'])} drat-trim verified for every logger")
+          f"{len(common['verified'])} verified for every logger")
     w = max([len("logger")] + [len(t["solver"]) for t in table])
     print(f"{'logger':<{w}}  {'solved':>9} {'UNSAT':>6} {'T/O':>5} {'ERR':>4} {'time s':>8}"
           f"  {'logged':>10} {'core':>10} {'removed':>8}  {'verified':>9}")
@@ -644,7 +707,7 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
     by_n = removed_by_n(rows, solvers)
     if by_n:
         fig, axes = _grid(plt, len(ks), ncols,
-                          "Logged lemmas removed by drat-trim, per n (UNSAT formulas verified for every logger)",
+                          "Logged lemmas removed by drat-trim / lrat-trim, per n (UNSAT formulas verified for every logger)",
                           panel_w=max(4.0, 1.1 * len(solvers) + 1.5))
         for i, k in enumerate(ks):
             for j in range(ncols):
@@ -676,7 +739,7 @@ def plot_all(rows, summary, phase, solvers, thresholds, out_dir, paths=None):
 def removed_by_n(rows, solvers):
     """(k, n) -> {"formulas": count, "pct": {solver: % removed}}: for each logger,
     100 * (1 - sum core / sum logged) over the same formulas for every logger: those at (k, n)
-    that every logger which ran at (k, n) proved UNSAT and drat-trim verified. Each proof weighs
+    that every logger which ran at (k, n) proved UNSAT and its checker verified. Each proof weighs
     by its size, unlike the medians. A logger that sat out (k, n) altogether isn't shown there;
     one that ran some of it restricts the formulas for all. (k, n) without such formulas is
     left out."""
@@ -706,7 +769,7 @@ def print_removed_by_n(by_n, solvers):
         return
     w = max(len(s) for s in solvers)
     cells = sorted(by_n)
-    print("\nlemmas removed by drat-trim, per n (formulas verified for every logger at that n):")
+    print("\nlemmas removed by drat-trim / lrat-trim, per n (formulas verified for every logger at that n):")
     print(f"{'logger':<{w}}  " + " ".join(f"{f'k{k} n{n}':>10}" for k, n in cells))
     print(f"{'formulas':<{w}}  " + " ".join(f"{by_n[c]['formulas']:>10}" for c in cells))
     for s in solvers:
@@ -720,12 +783,13 @@ def main():
     p = argparse.ArgumentParser(description="Measure and plot a benchmark run.",
                                 formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     p.add_argument("run_dir", help="folder written by random-k-sat.py")
-    p.add_argument("--verify", action="store_true", help="check every proof with drat-trim")
+    p.add_argument("--verify", action="store_true",
+                   help="check every proof: DRAT with drat-trim, LRAT with lrat-trim")
     p.add_argument("--solvers", nargs="+", default=None,
                    help="only analyse these loggers (labels as in results.csv)")
     p.add_argument("--jobs", type=int, default=os.cpu_count() or 4,
-                   help="parallel drat-trim checks")
-    p.add_argument("--check-timeout", type=float, default=60, help="seconds per drat-trim check")
+                   help="parallel proof checks")
+    p.add_argument("--check-timeout", type=float, default=60, help="seconds per proof check")
     p.add_argument("--no-plots", action="store_true")
     args = p.parse_args()
 
@@ -741,13 +805,21 @@ def main():
         solvers = [s for s in solvers if s in args.solvers]
         rows = [r for r in rows if r["solver"] in solvers]
 
-    drat_trim = None
+    drat_trim = lrat_trim = None
     if args.verify:
-        drat_trim = find_drat_trim()
-        if not drat_trim or not Path(drat_trim).exists():
-            sys.exit("drat-trim not found: build it with 'make' at the repo root "
-                     "or set DRAT_TRIM=/path/to/drat-trim")
-        print(f"checking proofs with {drat_trim} ...")
+        formats = {proof_ext(r) for r in rows if r["status"] == "UNSAT"}
+        if "drat" in formats:
+            drat_trim = find_drat_trim()
+            if not drat_trim or not Path(drat_trim).exists():
+                sys.exit("drat-trim not found: build it with 'make' at the repo root "
+                         "or set DRAT_TRIM=/path/to/drat-trim")
+            print(f"checking DRAT proofs with {drat_trim} ...")
+        if "lrat" in formats:
+            lrat_trim = find_lrat_trim()
+            if not lrat_trim or not Path(lrat_trim).exists():
+                sys.exit("lrat-trim not found: build it with 'make' at the repo root "
+                         "or set LRAT_TRIM=/path/to/lrat-trim")
+            print(f"checking LRAT proofs with {lrat_trim} ...")
 
     # A subset gets its own folder so it never overwrites the full analysis.
     out_dir = run_dir
@@ -755,7 +827,7 @@ def main():
         out_dir = run_dir / "subsets" / "+".join(s.replace("/", "_") for s in solvers)
         out_dir.mkdir(parents=True, exist_ok=True)
 
-    measure(run_dir, rows, args.verify, drat_trim, args.jobs, args.check_timeout)
+    measure(run_dir, rows, args.verify, drat_trim, args.jobs, args.check_timeout, lrat_trim)
     summary = sorted(summarize(rows),
                      key=lambda s: (solvers.index(s["solver"]), s["k"], s["n"], s["m"]))
     phase = phase_transition(rows)
@@ -775,10 +847,17 @@ def main():
         bad = [r for r in checked if r["verdict"] == "FAILED"]
         slow = sum(r["verdict"] == "TIMEOUT" for r in checked)
         missing = [r for r in rows if r["status"] == "UNSAT" and r.get("logged_lemmas") is None]
-        print(f"\ndrat-trim: {sum(r['verdict'] == 'VERIFIED' for r in checked)} verified, "
+        print(f"\nproof checks: {sum(r['verdict'] == 'VERIFIED' for r in checked)} verified, "
               f"{len(bad)} not verified, {slow} ran out of checking time")
+        for checker in ("drat-trim", "lrat-trim"):
+            mine = [r for r in checked if r["checker"] == checker]
+            if mine:
+                print(f"  {checker}: {sum(r['verdict'] == 'VERIFIED' for r in mine)} verified, "
+                      f"{sum(r['verdict'] == 'FAILED' for r in mine)} not verified, "
+                      f"{sum(r['verdict'] == 'TIMEOUT' for r in mine)} ran out of checking time, "
+                      f"{sum(r['check_s'] for r in mine):.2f} s checking")
         for r in bad[:10]:
-            print(f"  {r['solver']} {r['id']}")
+            print(f"  {r['solver']} {r['id']} ({r['checker']})")
         if missing:
             print(f"  {len(missing)} UNSAT answers had no proof file")
 

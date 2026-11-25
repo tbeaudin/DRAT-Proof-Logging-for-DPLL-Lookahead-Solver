@@ -6,24 +6,30 @@
 #   benchmark/run-benchmarks.sh [random-k-sat.py options]
 #
 # Examples:
-#   benchmark/run-benchmarks.sh                         # C up-fld and up-fld-hbr solvers, k = 3
+#   benchmark/run-benchmarks.sh                         # C up-fld solvers (for now), k = 3
 #   benchmark/run-benchmarks.sh -k 3 4 5                # several clause widths
+#   benchmark/run-benchmarks.sh --families up-fld up-fld-hbr  # also hyper binary resolution
 #   benchmark/run-benchmarks.sh --families up up-fld    # also plain unit propagation (slow)
 #   benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
 #   benchmark/run-benchmarks.sh --solver failed-paths-up-fld --solver resolution-refutation-up-fld
 #   benchmark/run-benchmarks.sh --list                  # show available loggers
 #
-# The C solvers and drat-trim are built first (make), so the run uses the current code.
+# The C solvers, drat-trim and lrat-trim are built first (make), so the run uses the current code.
+#
+# Proofs are checked, and the check timed, by the checker for their format: DRAT proofs (failed
+# paths) with drat-trim, LRAT proofs (up-fld's resolution refutation) with lrat-trim.
 #
 # Env:
-#   DRAT_TRIM=/path/to/drat-trim   default <repo>/bin/drat-trim; if missing,
-#                                  proofs are measured but not checked
+#   DRAT_TRIM=/path/to/drat-trim   default <repo>/bin/drat-trim
+#   LRAT_TRIM=/path/to/lrat-trim   default <repo>/bin/lrat-trim; if either is
+#                                  missing, proofs are measured but not checked
 #   NO_ARCHIVE=1                   skip the .tar.gz
 #
 # Result (in performant/no-lookahead/benchmarks/<run>/ for the C solvers, unless --out):
 #   cnf/  proofs/<logger>/  results.csv  run.json      from random-k-sat.py
 #   metrics.csv  summary.csv  plots/                   from visualize-benchmarks.py
-#   trimmed-proofs/<logger>/   each verified proof after drat-trim (only with drat-trim)
+#   trimmed-proofs/<logger>/   each verified proof as its checker trimmed it: <formula>.drat
+#                              (drat-trim) or <formula>.lrat (lrat-trim)
 #   logs/          console output of every step
 #   run_info.txt   command, git commits, versions, timings, verification counts
 #   ../<run>.tar.gz
@@ -53,24 +59,27 @@ if [[ -z "$RUN" ]]; then
     ARGS+=(--name "$RUN")
 fi
 
-# Build the C solvers and drat-trim, so the run measures the current code.
+# Build the C solvers, drat-trim and lrat-trim, so the run measures the current code.
 if command -v make > /dev/null; then
-    make -s -C "$REPO" > /dev/null 2>&1 || echo "warning: could not build drat-trim (make at the repo root)"
+    make -s -C "$REPO" > /dev/null 2>&1 || echo "warning: could not build drat-trim / lrat-trim (make at the repo root)"
     if ! make -s -C "$REPO/performant" all; then
         echo "building the C solvers failed (make -C performant)"
         exit 1
     fi
 fi
 
-# drat-trim is optional: without it the run still works, minus proof checking.
+# The checkers are optional: without them the run still works, minus proof checking.
 DRAT_TRIM="${DRAT_TRIM:-$REPO/bin/drat-trim}"
+LRAT_TRIM="${LRAT_TRIM:-$REPO/bin/lrat-trim}"
 VERIFY=""   # a string, not an array: empty arrays break bash 3.2 (macOS) under set -u
-if [[ -x "$DRAT_TRIM" ]]; then
-    export DRAT_TRIM
+if [[ -x "$DRAT_TRIM" && -x "$LRAT_TRIM" ]]; then
+    export DRAT_TRIM LRAT_TRIM
     VERIFY="--verify"
 else
-    echo "warning: drat-trim not found at $DRAT_TRIM; proofs will not be checked"
-    echo "         (run 'make' at the repo root, or set DRAT_TRIM)"
+    for tool in "$DRAT_TRIM" "$LRAT_TRIM"; do
+        [[ -x "$tool" ]] || echo "warning: $(basename "$tool") not found at $tool; proofs will not be checked"
+    done
+    echo "         (run 'make' at the repo root, or set DRAT_TRIM / LRAT_TRIM)"
 fi
 
 started=$(date +%s)
@@ -113,6 +122,10 @@ drat_commit="unknown"   # only ask git if drat-trim really is a checked-out subm
 if [[ -e "$REPO/external/drat-trim/.git" ]]; then
     drat_commit="$(git -C "$REPO/external/drat-trim" rev-parse --verify -q HEAD 2>/dev/null || echo unknown)"
 fi
+lrat_commit="unknown"
+if [[ -e "$REPO/external/lrat-trim/.git" ]]; then
+    lrat_commit="$(git -C "$REPO/external/lrat-trim" rev-parse --verify -q HEAD 2>/dev/null || echo unknown)"
+fi
 count() { tr -d ' ' <<< "$1"; }   # macOS wc pads its numbers with spaces
 
 {
@@ -123,8 +136,9 @@ count() { tr -d ' ' <<< "$1"; }   # macOS wc pads its numbers with spaces
     echo "git commit:     $commit$dirty"
     if [[ -n "$VERIFY" ]]; then
         echo "drat-trim:      $DRAT_TRIM (submodule commit $drat_commit)"
+        echo "lrat-trim:      $LRAT_TRIM (submodule commit $lrat_commit)"
     else
-        echo "drat-trim:      not used"
+        echo "checkers:       not used"
     fi
     echo "compiler:       $(${CC:-cc} --version 2>/dev/null | head -1)"
     echo "python:         $("$PYTHON" --version 2>&1)"
@@ -137,11 +151,13 @@ count() { tr -d ' ' <<< "$1"; }   # macOS wc pads its numbers with spaces
 for s in json.load(open(sys.argv[1]))["solvers"]: print("  %-22s %s" % (s["label"], s["path"]))' \
         "$RUN_DIR/run.json"
     echo "formulas:       $(count "$(ls "$RUN_DIR/cnf" | wc -l)")"
-    echo "proofs:         $(count "$(find "$RUN_DIR/proofs" -name '*.drat' | wc -l)")"
+    echo "proofs:         $(count "$(find "$RUN_DIR/proofs" -name '*.drat' | wc -l)") DRAT," \
+         "$(count "$(find "$RUN_DIR/proofs" -name '*.lrat' | wc -l)") LRAT"
     if [[ -d "$RUN_DIR/trimmed-proofs" ]]; then
-        echo "trimmed proofs: $(count "$(find "$RUN_DIR/trimmed-proofs" -name '*.drat' | wc -l)")"
+        echo "trimmed proofs: $(count "$(find "$RUN_DIR/trimmed-proofs" -name '*.drat' | wc -l)") DRAT," \
+             "$(count "$(find "$RUN_DIR/trimmed-proofs" -name '*.lrat' | wc -l)") LRAT"
     fi
-    grep -E '^drat-trim:' "$RUN_DIR/logs/analyse.log" || true
+    grep -E '^(proof checks|  drat-trim|  lrat-trim):' "$RUN_DIR/logs/analyse.log" || true
     grep -E '^WARNING' "$RUN_DIR/logs/solve.log" || true
 } > "$RUN_DIR/run_info.txt"
 cat "$RUN_DIR/run_info.txt"
@@ -165,7 +181,7 @@ if [[ $analyse_status -ne 0 ]]; then
     echo "visualize-benchmarks.py exited with $analyse_status"
     status=1
 fi
-if grep -qE '^drat-trim: [0-9]+ verified, [1-9]' "$RUN_DIR/logs/analyse.log"; then
+if grep -qE '^proof checks: [0-9]+ verified, [1-9]' "$RUN_DIR/logs/analyse.log"; then
     echo "some proofs did NOT verify; see $RUN_DIR/metrics.csv"
     status=1
 fi

@@ -56,6 +56,8 @@ static ProofNode *node_alloc(ProofTree *t, uint32_t len) {
     n->why = WHY_NONE;
     n->depth = 0;
     n->lit = 0;
+    n->id = 0;
+    n->nhints = 0;
     return n;
 }
 
@@ -84,7 +86,12 @@ static int cmp_int32(const void *a, const void *b) {
 }
 
 ProofNode *pt_leaf(ProofTree *t, NodeKind kind, const int32_t *lits, uint32_t len) {
-    ProofNode *n = node_alloc(t, len);
+    return pt_leaf_hints(t, kind, lits, len, NULL, 0);
+}
+
+ProofNode *pt_leaf_hints(ProofTree *t, NodeKind kind, const int32_t *lits, uint32_t len, const int32_t *hints,
+                         uint32_t nhints) {
+    ProofNode *n = node_alloc(t, len + nhints);
     n->kind = (uint8_t)kind;
     if (len) memcpy(n->lits, lits, len * sizeof *lits);
     if (len <= 16) {   /* almost always: conflict clauses are short */
@@ -104,6 +111,8 @@ ProofNode *pt_leaf(ProofTree *t, NodeKind kind, const int32_t *lits, uint32_t le
     for (uint32_t i = 0; i < len; i++)
         if (k == 0 || n->lits[k - 1] != n->lits[i]) n->lits[k++] = n->lits[i];
     n->len = k;   /* node_free files it under k, which its allocation covers */
+    if (nhints) memcpy(n->lits + k, hints, nhints * sizeof *hints);
+    n->nhints = nhints;
     return n;
 }
 
@@ -177,4 +186,46 @@ void pt_export(ProofNode *root, ProofWriter *proof) {
         return;
     }
     write_node(root, proof);
+}
+
+/* LRAT: post-order too. Returns the node's ID, or 0 for a NODE_UNWRITTEN one, whose hints
+ * stand in for it in its child's. */
+static uint32_t write_lrat(ProofNode *n, ProofWriter *proof, uint32_t *next_id) {
+    if (n->kind == NODE_INPUT) return n->id;
+    ProofNode *parents[2] = {n->parent1, n->parent2};
+    uint32_t ids[2] = {0, 0};
+    for (int i = 0; i < 2; i++)
+        if (parents[i]) ids[i] = write_lrat(parents[i], proof, next_id);
+    if (n->kind == NODE_UNWRITTEN) return 0;
+    uint32_t id = (*next_id)++;
+    pc_rr_node(proof, (Why)n->why, n->depth, n->lit);
+    pw_id(proof, id);
+    for (uint32_t i = 0; i < n->len; i++) pw_dense(proof, n->lits[i]);
+    pw_id(proof, 0);
+    if (!n->parent1) {   /* an analysis result */
+        for (uint32_t i = 0; i < n->nhints; i++) pw_id(proof, (uint32_t)n->lits[n->len + i]);
+    } else {
+        for (int i = 0; i < 2; i++)
+            if (parents[i] && ids[i]) pw_id(proof, ids[i]);
+        for (int i = 0; i < 2; i++)
+            if (parents[i] && !ids[i])   /* NODE_UNWRITTEN: an analysis result, no parents */
+                for (uint32_t j = 0; j < parents[i]->nhints; j++)
+                    pw_id(proof, (uint32_t)parents[i]->lits[parents[i]->len + j]);
+    }
+    pw_end(proof);
+    return id;
+}
+
+void pt_export_lrat(ProofNode *root, ProofWriter *proof, uint32_t nformula) {
+    if (!root) return;   /* SAT: no refutation to write */
+    uint32_t next_id = nformula + 1;
+    if (root->kind == NODE_INPUT) {   /* the formula has the empty clause: derive it from that */
+        pc_rr_empty_clause(proof);
+        pw_id(proof, next_id);
+        pw_id(proof, 0);
+        pw_id(proof, root->id);
+        pw_end(proof);
+        return;
+    }
+    write_lrat(root, proof, &next_id);
 }

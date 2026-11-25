@@ -1,6 +1,6 @@
 /*
  * DPLL solver: resolution refutation, with failed literal detection; each failed literal is
- * resolved once, at its node.
+ * resolved once, at its node. The proof is written in LRAT (pt_export_lrat).
  * See prototypes/no-lookahead/up-fld/dpll-logger-resolution-refutation-up-fld/dpll.py.
  *
  * A failed literal is treated as an implicit branch whose `lit` side its refutation F closed:
@@ -11,7 +11,8 @@
  *     skipping an F whose literal D doesn't contain (that F is recycled).
  * Every F then has at most one child, so the proof is a tree. F itself isn't written: the close
  * resolvent is RUP from the node's refutation (written before it) and the formula, as F came
- * from conflict analysis (NODE_UNWRITTEN, see close_node). (Resolving with F wherever an
+ * from conflict analysis (NODE_UNWRITTEN, see close_node); in LRAT, F's hints stand in for it in
+ * the close's. (Resolving with F wherever an
  * analysis passes through -lit instead would write F, and what it depends on, once per use.)
  *
  * A node's refutation is final when its parent combines it with its sibling's
@@ -43,6 +44,7 @@ typedef struct {
     uint32_t npending, cap;
     uint64_t inductive_calls;   /* calls to conflict_inductive_case */
     uint64_t skipped;           /* of those, how many reused a child's node */
+    uint32_t nformula;          /* the formula's clauses, IDs 1 .. nformula in LRAT */
 } ResolutionRefutation;
 
 static Analyzer *analyzer(ResolutionRefutation *self, const UpState *state) {
@@ -63,7 +65,7 @@ static ProofNode *close_node(ResolutionRefutation *self, uint32_t depth, Lit las
              * This close is F's only use: analyze stops at failed literals, and F is pending
              * only if it has -lit, so it's never a node's refutation itself. */
             if (top->ref->kind == NODE_DERIVED) top->ref->kind = NODE_UNWRITTEN;
-            node = pt_note(pt_resolve(self->tree, top->ref, node, p), WHY_CLOSE, depth, p);
+            node = pt_note(pt_resolve(self->tree, top->ref, node, p), WHY_CLOSE_LRAT, depth, p);
         } else {
             pt_discard(self->tree, top->ref);
         }
@@ -76,8 +78,12 @@ static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t p
                                 const UpState *state) {
     ResolutionRefutation *self = (ResolutionRefutation *)logger;
     /* No decisions involved: the conflict clause itself is the proof leaf. */
-    if (path_len == 0 && state->trail_n == 0) return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
-    ProofNode *node = analyze(analyzer(self, state), self->tree, state, clause, false);
+    if (path_len == 0 && state->trail_n == 0) {
+        ProofNode *leaf = pt_leaf(self->tree, NODE_INPUT, NULL, 0);
+        leaf->id = (uint32_t)clause + 1;
+        return leaf;
+    }
+    ProofNode *node = analyze_lrat(analyzer(self, state), self->tree, state, clause);
     return pt_note(node, WHY_CONFLICT, path_len, path_len ? lit_dense(path[path_len - 1]) : 0);
 }
 
@@ -109,7 +115,7 @@ static void *conflict_inductive_case(ProofLogger *logger, const Lit *path, uint3
 static void *failed_literal(ProofLogger *logger, const Lit *path, uint32_t path_len, Lit lit,
                             int32_t conflict, const UpState *state) {
     ResolutionRefutation *self = (ResolutionRefutation *)logger;
-    ProofNode *node = analyze(analyzer(self, state), self->tree, state, conflict, false);
+    ProofNode *node = analyze_lrat(analyzer(self, state), self->tree, state, conflict);
     pt_note(node, WHY_FAILED_LIT, path_len, lit_dense(lit));
     /* The skeleton assigns -lit only if F mentions it; otherwise F refutes `path` itself. */
     if (pt_contains(node, lit_dense(lit_neg(lit)))) {
@@ -131,9 +137,9 @@ static bool refutation_contains(ProofLogger *logger, void *refutation, Lit lit) 
 
 static void export_proof(void *logger, void *refutation, ProofWriter *proof) {
     ResolutionRefutation *self = logger;
-    pc_rr_header(proof);
+    pc_rr_lrat_header(proof);
     if (!refutation) return;   /* SAT: no refutation to write */
-    pt_export(close_node(self, 0, 0, refutation), proof);
+    pt_export_lrat(close_node(self, 0, 0, refutation), proof, self->nformula);
 }
 
 static double skipped_resolution_rate(void *logger) {
@@ -142,9 +148,10 @@ static double skipped_resolution_rate(void *logger) {
 }
 
 static void *make_logger(const Formula *formula, ProofWriter *proof) {
-    (void)formula, (void)proof;
+    (void)proof;
     ResolutionRefutation *self = calloc(1, sizeof *self);
     if (!self) exit(1);
+    self->nformula = formula->nclauses;
     self->logger.base.export_proof = export_proof;
     self->logger.base.skipped_resolution_rate = skipped_resolution_rate;
     self->logger.conflict_base_case = conflict_base_case;

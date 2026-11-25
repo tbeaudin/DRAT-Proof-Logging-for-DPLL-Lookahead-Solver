@@ -1,3 +1,6 @@
 [submodule "external/drat-trim"]
 	path = external/drat-trim
 	url = https://github.com/marijnheule/drat-trim
+[submodule "external/lrat-trim"]
+	path = external/lrat-trim
+	url = https://github.com/arminbiere/lrat-trim

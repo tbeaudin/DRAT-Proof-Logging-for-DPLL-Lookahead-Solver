@@ -30,7 +30,10 @@ typedef struct ProofNode {
     uint8_t why;               /* the comment written before it (Why, see proof_comments.h), */
     uint32_t depth;            /* with the depth of its search node */
     int32_t lit;               /* and the literal it names */
-    int32_t lits[];            /* sorted, no repeats */
+    /* LRAT only (up-fld; 0 elsewhere). */
+    uint32_t id;               /* a formula clause's ID (NODE_INPUT); derived clauses get theirs when written */
+    uint32_t nhints;           /* the hints of an analysis result, lits[len .. len + nhints) (pt_leaf_hints) */
+    int32_t lits[];            /* sorted, no repeats; then the hints */
 } ProofNode;
 
 typedef struct ProofTree ProofTree;
@@ -39,6 +42,10 @@ ProofTree *pt_new(void);
 
 /* A new node without parents. `lits` is unsorted, may have repeats, and is copied. */
 ProofNode *pt_leaf(ProofTree *tree, NodeKind kind, const int32_t *lits, uint32_t len);
+
+/* pt_leaf, with `nhints` LRAT hints (formula clause IDs) kept after the literals. */
+ProofNode *pt_leaf_hints(ProofTree *tree, NodeKind kind, const int32_t *lits, uint32_t len, const int32_t *hints,
+                         uint32_t nhints);
 
 bool pt_contains(const ProofNode *node, int32_t dense);
 
@@ -62,5 +69,11 @@ void pt_write(ProofNode *node, ProofWriter *proof);
 /* linearize_resolution_proof_tree plus the writing loop of export_proof: every derived node,
  * each after its comment. The caller writes the header first. */
 void pt_export(ProofNode *root, ProofWriter *proof);
+
+/* The same as an LRAT proof (up-fld): each derived node as "<id> <literals> 0 <hints> 0", IDs
+ * counting up from `nformula`, the formula's last clause ID. A node without parents has its own
+ * hints (pt_leaf_hints); a resolvent's are its parents' IDs, except that a NODE_UNWRITTEN parent's
+ * own hints stand in for it, after the other's ID. Nodes of the formula need their `id`. */
+void pt_export_lrat(ProofNode *root, ProofWriter *proof, uint32_t nformula);
 
 #endif

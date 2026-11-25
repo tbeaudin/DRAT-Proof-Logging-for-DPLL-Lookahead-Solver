@@ -12,17 +12,18 @@ logger is still active.
     UNSAT side (default)   ratio starts at start_factor x threshold, moves down
     SAT side               ratio starts at sat_start x threshold, moves up
 
-Which loggers (default: the C solvers in performant/ of the up-fld and up-fld-hbr families,
-the ones with failed literal detection, without and with hyper binary resolution; the others
-are too slow for the default sizes):
+Which loggers (default, for now: the C solvers in performant/ of the up-fld family, failed
+literal detection without hyper binary resolution: failed paths, with a DRAT proof, and
+resolution refutation, with an LRAT proof; up and no-up are too slow for the default sizes):
     --impl c | python | both    C solvers (performant/), Python prototypes, or both
-    --families F [F ...]        families to run: up-fld and up-fld-hbr (default), up, no-up, or all
+    --families F [F ...]        families to run: up-fld (default), up-fld-hbr, up, no-up, or all
     --solver NAME | PATH | LABEL=PATH   pick loggers explicitly (repeatable)
 
 Logger interface (any language). A logger is a folder containing either an
 executable named `solve` or dpll.py (run with python3):
 
-    <entry> FORMULA.cnf PROOF.drat
+    <entry> FORMULA.cnf PROOF
+    PROOF:  a DRAT or an LRAT proof; which one is read from the file (see proof_format)
     stdout: "s SATISFIABLE" + "v ... 0" lines, or "s UNSATISFIABLE"
             optional "c solve-time <seconds>" (otherwise wall time is used)
             optional "c skipped-resolution-rate <fraction>"
@@ -35,6 +36,7 @@ performant/no-lookahead/benchmarks/ for the C solvers, whichever families run.
 
     cnf/<id>.cnf                    every generated formula (shared)
     proofs/<label>/<id>.drat        each logger's proof for each UNSAT formula
+                     or <id>.lrat   (.lrat for an LRAT proof, see proof_format)
     results.csv                     one row per (formula, logger)
     run.json                        settings and the logger list (in order)
 
@@ -76,12 +78,12 @@ DEFAULT_N = [50, 100, 150, 200, 250]
 
 # Families run by default (--families); a logger named with --solver always runs.
 FAMILIES = ["no-up", "up", "up-fld", "up-fld-hbr"]
-DEFAULT_FAMILIES = ["up-fld", "up-fld-hbr"]
+DEFAULT_FAMILIES = ["up-fld"]   # for now: up-fld's two loggers, failed paths (DRAT) and resolution (LRAT)
 
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",
     "solver", "status", "time_s", "wall_s", "tree_nodes", "failed_literals",
-    "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate", "note",
+    "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate", "proof_format", "note",
 ]
 
 
@@ -214,15 +216,33 @@ _COUNTS = {"tree-nodes": "tree_nodes", "failed-literals": "failed_literals",
 SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}  # the C solvers' extra counts
 
 
+def proof_format(path):
+    """"lrat" or "drat", from the first line that isn't a comment: an LRAT line starts with a
+    clause ID, and has two 0s if it adds a clause (after the literals, after the hints) or a "d"
+    second if it deletes, where a DRAT line has a single 0, at the end, or a "d" first. A proof
+    without such a line (only comments) counts as DRAT."""
+    with open(path) as f:
+        for line in f:
+            tokens = line.split()
+            if not tokens or tokens[0] == "c" or line.startswith("c"):
+                continue
+            lrat = (len(tokens) > 1 and tokens[1] == "d") or tokens.count("0") >= 2
+            return "lrat" if lrat else "drat"
+    return "drat"
+
+
 def proof_size(path):
-    """(lemmas, literals) in a DRAT proof, ignoring deletion and comment lines."""
+    """(lemmas, literals) in a DRAT or LRAT proof, ignoring deletion and comment lines. An LRAT
+    lemma's literals are those between its ID and the first 0, before its hints."""
+    lrat = proof_format(path) == "lrat"
     lemmas = literals = 0
     with open(path) as f:
         for line in f:
-            if line.startswith(("d", "c")) or not line.strip():
+            tokens = line.split()
+            if not tokens or line.startswith(("d", "c")) or (lrat and tokens[1] == "d"):
                 continue
             lemmas += 1
-            literals += len(line.split()) - 1
+            literals += tokens.index("0", 1) - 1 if lrat else len(tokens) - 1
     return lemmas, literals
 
 
@@ -284,6 +304,10 @@ def run_logger(command, cnf_path, proof_path, timeout, clauses, max_proof_mb):
         row["status"] = "UNSAT"
         if logged[0] is None:
             row["note"] = "no proof file"
+        else:
+            # Named for its format, so the analysis checks it with the right checker.
+            row["proof_format"] = proof_format(proof_path)
+            proof_path.rename(proof_path.with_suffix("." + row["proof_format"]))
     elif verdict == "s SATISFIABLE":
         row["status"] = "SAT"
         proof_path.unlink(missing_ok=True)  # failed branches only, not a refutation
