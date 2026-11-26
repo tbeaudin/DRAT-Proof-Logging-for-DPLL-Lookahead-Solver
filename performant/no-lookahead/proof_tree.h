@@ -30,7 +30,7 @@ typedef struct ProofNode {
     uint8_t why;               /* the comment written before it (Why, see proof_comments.h), */
     uint32_t depth;            /* with the depth of its search node */
     int32_t lit;               /* and the literal it names */
-    /* LRAT only (up-fld; 0 elsewhere). */
+    /* LRAT only (up-fld, up-fld-hbr; 0 elsewhere). */
     uint32_t id;               /* a formula clause's ID (NODE_INPUT); derived clauses get theirs when written */
     uint32_t nhints;           /* the hints of an analysis result, lits[len .. len + nhints) (pt_leaf_hints) */
     int32_t lits[];            /* sorted, no repeats; then the hints */
@@ -75,5 +75,20 @@ void pt_export(ProofNode *root, ProofWriter *proof);
  * hints (pt_leaf_hints); a resolvent's are its parents' IDs, except that a NODE_UNWRITTEN parent's
  * own hints stand in for it, after the other's ID. Nodes of the formula need their `id`. */
 void pt_export_lrat(ProofNode *root, ProofWriter *proof, uint32_t nformula);
+
+/* For up-fld-hbr, whose analyses name a lemma by nformula + 1 + its lemma number (lrat_clause_id in
+ * analyze.h): its LRAT ID is lemma_id[lemma number], given when it was written, before the tree
+ * (0 if it wasn't, which no hint may name). */
+typedef struct {
+    uint32_t nformula;
+    const uint32_t *lemma_id;
+} LratIds;
+
+/* An ID as analyze_lrat_prefix gives it -> the LRAT ID written. */
+uint32_t lrat_id(const LratIds *ids, uint32_t id);
+
+/* pt_export_lrat, with IDs counting up from `next_id` (after the lemmas written), and every ID
+ * of a formula clause or lemma, in the nodes and their hints, mapped by `ids`. */
+void pt_export_lrat_ids(ProofNode *root, ProofWriter *proof, uint32_t next_id, const LratIds *ids);
 
 #endif

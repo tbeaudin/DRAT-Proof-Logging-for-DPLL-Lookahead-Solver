@@ -1,5 +1,6 @@
 """
-Defines the interface used by the DPLL skeleton for building DRAT proofs: the one of
+Defines the interface used by the DPLL skeleton for building proofs (DRAT, or LRAT for
+resolution refutation): the one of
 ../up-fld/proof_logger.py, plus hyper_binary for the clauses learned by hyper binary resolution.
 """
 
@@ -107,7 +108,8 @@ class ProofLogger(Protocol):
         ...
 
     def export_proof(self, refutation: Optional[Any], proof: TextIO) -> None:
-        """Write a DRAT proof to `proof` from what was logged during the search.
+        """Write a proof to `proof` from what was logged during the search: DRAT for failed
+        paths, LRAT for resolution refutation.
         `refutation` is the one returned for the root, or None if SAT."""
         ...
 

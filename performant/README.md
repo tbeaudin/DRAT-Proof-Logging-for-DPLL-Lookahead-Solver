@@ -47,11 +47,17 @@ proof file, and the shape of the tree.
 
 ### LRAT
 
-`up-fld`'s resolution refutation logger writes its proof in LRAT, not DRAT: each lemma has an ID, counting up from
+The resolution refutation loggers of `up-fld` and `up-fld-hbr` write their proofs in LRAT, not DRAT: each lemma has an ID, counting up from
 the formula's last clause, and as hints the clauses it was resolved from (`pt_export_lrat` in `proof_tree.c`, and
 `analyze_lrat`, which keeps an analysis result's reasons in trail order, then the conflict clause). A failed literal's
 refutation is still not written: its hints stand in for it in the close's hints. Check a proof with
-`bin/lrat-trim FORMULA.cnf PROOF.lrat`. The other resolution loggers (`up-fld-hbr`, ...) still write DRAT.
+`bin/lrat-trim FORMULA.cnf PROOF.lrat`. The other resolution loggers (`up`, `no-up`) still write DRAT.
+
+In `up-fld-hbr`, the used hyper binary resolution lemmas are written first, numbered in the order learned, each with
+the hints of the analysis that derived it, kept when it was learned. An analysis may resolve with a lemma, and the
+clause numbers of learned clauses are reused once the search leaves their node, so analyses name a lemma by its
+lemma number (`lrat_clause_id` in `analyze.h`, with `HbrLemmas.lemma_of`), and the export maps those names to the
+IDs it wrote (`LratIds`, `pt_export_lrat_ids`).
 
 The extra statistics (`c tree-nodes`, `c logged-lemmas`, ...) are only printed with `DPLL_STATS=1` in the environment,
 so by default the output has the prototype's lines and no others.

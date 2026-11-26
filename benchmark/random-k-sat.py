@@ -12,11 +12,12 @@ logger is still active.
     UNSAT side (default)   ratio starts at start_factor x threshold, moves down
     SAT side               ratio starts at sat_start x threshold, moves up
 
-Which loggers (default, for now: the C solvers in performant/ of the up-fld family, failed
-literal detection without hyper binary resolution: failed paths, with a DRAT proof, and
-resolution refutation, with an LRAT proof; up and no-up are too slow for the default sizes):
+Which loggers (default: the C solvers in performant/ of the up-fld and up-fld-hbr families,
+failed literal detection without and with hyper binary resolution: in each, failed paths, with a
+DRAT proof, and resolution refutation, with an LRAT proof; up and no-up are too slow for the
+default sizes):
     --impl c | python | both    C solvers (performant/), Python prototypes, or both
-    --families F [F ...]        families to run: up-fld (default), up-fld-hbr, up, no-up, or all
+    --families F [F ...]        families to run: up-fld and up-fld-hbr (default), up, no-up, or all
     --solver NAME | PATH | LABEL=PATH   pick loggers explicitly (repeatable)
 
 Logger interface (any language). A logger is a folder containing either an
@@ -78,7 +79,7 @@ DEFAULT_N = [50, 100, 150, 200, 250]
 
 # Families run by default (--families); a logger named with --solver always runs.
 FAMILIES = ["no-up", "up", "up-fld", "up-fld-hbr"]
-DEFAULT_FAMILIES = ["up-fld"]   # for now: up-fld's two loggers, failed paths (DRAT) and resolution (LRAT)
+DEFAULT_FAMILIES = ["up-fld", "up-fld-hbr"]   # each: failed paths (DRAT) and resolution refutation (LRAT)
 
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",

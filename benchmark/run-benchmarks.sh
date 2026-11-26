@@ -6,9 +6,9 @@
 #   benchmark/run-benchmarks.sh [random-k-sat.py options]
 #
 # Examples:
-#   benchmark/run-benchmarks.sh                         # C up-fld solvers (for now), k = 3
+#   benchmark/run-benchmarks.sh                         # C up-fld and up-fld-hbr solvers, k = 3
 #   benchmark/run-benchmarks.sh -k 3 4 5                # several clause widths
-#   benchmark/run-benchmarks.sh --families up-fld up-fld-hbr  # also hyper binary resolution
+#   benchmark/run-benchmarks.sh --families up-fld       # without hyper binary resolution only
 #   benchmark/run-benchmarks.sh --families up up-fld    # also plain unit propagation (slow)
 #   benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
 #   benchmark/run-benchmarks.sh --solver failed-paths-up-fld --solver resolution-refutation-up-fld
@@ -17,7 +17,7 @@
 # The C solvers, drat-trim and lrat-trim are built first (make), so the run uses the current code.
 #
 # Proofs are checked, and the check timed, by the checker for their format: DRAT proofs (failed
-# paths) with drat-trim, LRAT proofs (up-fld's resolution refutation) with lrat-trim.
+# paths) with drat-trim, LRAT proofs (resolution refutation, up-fld and up-fld-hbr) with lrat-trim.
 #
 # Env:
 #   DRAT_TRIM=/path/to/drat-trim   default <repo>/bin/drat-trim

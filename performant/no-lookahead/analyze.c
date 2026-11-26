@@ -9,6 +9,7 @@ struct Analyzer {
     uint32_t ntouched;
     int32_t *out;
     int32_t *hints;      /* analyze_lrat: the IDs of the clauses resolved with, latest first */
+    const uint32_t *lemma_of;   /* analyze_lrat_prefix's, for lrat_clause_id */
 };
 
 static void *checked(void *p) {
@@ -51,7 +52,12 @@ static ProofNode *take(Analyzer *a, ProofTree *tree, NodeKind kind, uint32_t nhi
     return pt_leaf_hints(tree, kind, a->out, n, a->hints, nhints);
 }
 
-/* analyze_prefix, and with `lrat` the LRAT ID or hints of analyze_lrat. */
+uint32_t lrat_clause_id(const UpState *s, int32_t c, const uint32_t *lemma_of) {
+    uint32_t i = (uint32_t)c;
+    return i < s->nformula ? i + 1 : s->nformula + 1 + lemma_of[i - s->nformula];
+}
+
+/* analyze_prefix, and with `lrat` the LRAT ID or hints of analyze_lrat_prefix. */
 static ProofNode *run(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, uint32_t trail_n,
                       bool always_derived, bool lrat) {
     a->ntouched = 0;
@@ -69,13 +75,13 @@ static ProofNode *run(Analyzer *a, ProofTree *tree, const UpState *s, int32_t co
             Lit l = s->lits[i];
             if (l != lit) add(a, l);
         }
-        if (lrat) a->hints[nhints++] = r + 1;
+        if (lrat) a->hints[nhints++] = (int32_t)lrat_clause_id(s, r, a->lemma_of);
         resolved = true;
     }
     if (!lrat) return take(a, tree, resolved || always_derived ? NODE_DERIVED : NODE_INPUT, 0);
     if (!resolved) {
         ProofNode *node = take(a, tree, NODE_INPUT, 0);
-        node->id = (uint32_t)conflict + 1;
+        node->id = lrat_clause_id(s, conflict, a->lemma_of);
         return node;
     }
     for (uint32_t i = 0, j = nhints - 1; i < j; i++, j--) {   /* to trail order */
@@ -83,7 +89,7 @@ static ProofNode *run(Analyzer *a, ProofTree *tree, const UpState *s, int32_t co
         a->hints[i] = a->hints[j];
         a->hints[j] = h;
     }
-    a->hints[nhints++] = conflict + 1;
+    a->hints[nhints++] = (int32_t)lrat_clause_id(s, conflict, a->lemma_of);
     return take(a, tree, NODE_DERIVED, nhints);
 }
 
@@ -92,7 +98,13 @@ ProofNode *analyze(Analyzer *a, ProofTree *tree, const UpState *s, int32_t confl
 }
 
 ProofNode *analyze_lrat(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict) {
-    return run(a, tree, s, conflict, s->trail_n, false, true);
+    return analyze_lrat_prefix(a, tree, s, conflict, s->trail_n, NULL);
+}
+
+ProofNode *analyze_lrat_prefix(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, uint32_t trail_n,
+                               const uint32_t *lemma_of) {
+    a->lemma_of = lemma_of;
+    return run(a, tree, s, conflict, trail_n, false, true);
 }
 
 ProofNode *analyze_prefix(Analyzer *a, ProofTree *tree, const UpState *s, int32_t conflict, uint32_t trail_n,

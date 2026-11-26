@@ -1,5 +1,5 @@
 """
-The comments the loggers write into their proofs (DRAT, or LRAT for up-fld's resolution
+The comments the loggers write into their proofs (DRAT, or LRAT for the resolution
 refutation): one `c ...` line before each lemma, saying where in the search tree it comes
 from and why it was logged. drat-trim and lrat-trim skip them.
 
@@ -89,7 +89,7 @@ def rr_close(depth, lit):
             f" (not written: unit propagation rederives it)\n")
 
 
-# up-fld writes its resolution refutation in LRAT, with the same comments but these two.
+# up-fld and up-fld-hbr write their resolution refutations in LRAT, with the same comments but these two.
 
 RESOLUTION_LRAT_HEADER = ("c resolution refutation proof in LRAT: each lemma is a resolvent derived from the search,"
                           " its hints the clauses it was resolved from\n")

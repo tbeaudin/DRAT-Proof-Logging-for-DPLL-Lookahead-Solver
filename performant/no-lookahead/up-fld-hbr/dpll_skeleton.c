@@ -71,8 +71,7 @@ typedef struct {
     uint32_t *dep_start;       /* lemma -> its deps are deps[dep_start[lemma] .. dep_start[lemma + 1]) */
     uint32_t *deps;            /* lemmas; only those not yet used when it was learned */
     uint32_t ndeps, deps_cap;
-    uint32_t *lemma_of;        /* added clause c -> its lemma, at c - up.nformula */
-    uint32_t lemma_of_cap;
+    uint32_t lemma_of_cap;     /* room in lemmas.lemma_of */
     uint32_t *in_cone;         /* literal -> cone_id while it's in the current cone */
     uint32_t cone_id;
     uint32_t *found;           /* the lemmas the cone walk found; then mark_found_used's stack */
@@ -176,7 +175,7 @@ static void push_found(Search *s, uint32_t lemma) {
  * to the cone, each of which some earlier literal of the trail explains. */
 static void cone_add(Search *s, uint32_t c, uint32_t *open) {
     const UpState *up = &s->up;
-    if (c >= up->nformula) push_found(s, s->lemma_of[c - up->nformula]);
+    if (c >= up->nformula) push_found(s, s->lemmas.lemma_of[c - up->nformula]);
     for (uint32_t i = up->wstart[c]; i < up->wstart[c + 1]; i++) {
         Lit l = up->wlits[i];
         if (s->in_cone[l] != s->cone_id) {
@@ -330,8 +329,8 @@ static void hyper_binary_resolution(Search *s, uint32_t path_len, Lit lit, uint3
         /* Added while the probe is assigned; it's undone right after, which leaves the two
          * watched literals unassigned and every other one false. */
         uint32_t c = up_add_clause(up, s->clause, n, lit_neg(lit), x) - up->nformula;
-        s->lemma_of = grow(s->lemma_of, &s->lemma_of_cap, c + 1, sizeof *s->lemma_of);
-        s->lemma_of[c] = lemma;
+        s->lemmas.lemma_of = grow(s->lemmas.lemma_of, &s->lemma_of_cap, c + 1, sizeof *s->lemmas.lemma_of);
+        s->lemmas.lemma_of[c] = lemma;
         s->stats->hbr_clauses++;
     }
 }

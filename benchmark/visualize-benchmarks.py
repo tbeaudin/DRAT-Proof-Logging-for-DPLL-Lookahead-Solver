@@ -6,8 +6,8 @@ Measure and plot the DPLL loggers in a random-k-sat.py run.
     python benchmark/visualize-benchmarks.py <run> --verify    # + drat-trim / lrat-trim
 
 --verify checks each proof with the checker for its format: a DRAT proof (<formula>.drat, from
-failed paths) with drat-trim, an LRAT proof (<formula>.lrat, from up-fld's resolution
-refutation) with lrat-trim, and times the check.
+failed paths) with drat-trim, an LRAT proof (<formula>.lrat, from resolution refutation, in
+up-fld and up-fld-hbr) with lrat-trim, and times the check.
 
 Reads   <run>/results.csv, <run>/run.json, <run>/cnf/, <run>/proofs/<logger>/
 Writes  <run>/metrics.csv   one row per (formula, logger), with the checker's results (--verify)

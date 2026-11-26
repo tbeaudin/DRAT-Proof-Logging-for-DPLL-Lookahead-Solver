@@ -15,7 +15,7 @@ For every solver, what must match the prototype exactly:
     the tree         the number of search() calls
 
 Also, for the C solvers: every UNSAT proof verifies with drat-trim (an LRAT proof, written by
-up-fld's resolution refutation, with lrat-trim), the reported counts match the proof file, and
+resolution refutation in up-fld and up-fld-hbr, with lrat-trim), the reported counts match the proof file, and
 the tree has the expected shape (see check_invariants).
 
 Some random formulas have repeated literals and tautologies, which the prototypes treat in

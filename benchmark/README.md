@@ -4,8 +4,8 @@ Compare DPLL loggers on random k-SAT formulas. Every logger is run on the same
 formulas, so proofs can be compared formula by formula.
 
 ```bash
-benchmark/run-benchmarks.sh                       # C up-fld solvers, k = 3, verified with drat-trim / lrat-trim
-benchmark/run-benchmarks.sh --families up-fld up-fld-hbr  # also with hyper binary resolution
+benchmark/run-benchmarks.sh                       # C up-fld and up-fld-hbr solvers, k = 3, verified with drat-trim / lrat-trim
+benchmark/run-benchmarks.sh --families up-fld     # without hyper binary resolution only
 benchmark/run-benchmarks.sh -k 3 4 5               # several clause widths
 benchmark/run-benchmarks.sh --families up up-fld  # also plain unit propagation (slow)
 benchmark/run-benchmarks.sh --impl python -k 3 -n 20 30
@@ -16,8 +16,8 @@ benchmark/run-benchmarks.sh --list                # loggers found
 `run-benchmarks.sh` builds drat-trim, lrat-trim and the C solvers (`make`) first, so a run
 always measures the current code.
 
-For now the default runs only the `up-fld` family's two loggers: failed paths, which
-writes a DRAT proof, and resolution refutation, which writes an LRAT proof. Each proof
+The default runs the `up-fld` and `up-fld-hbr` families' loggers: in each, failed paths,
+which writes a DRAT proof, and resolution refutation, which writes an LRAT proof. Each proof
 is checked, and the check timed, by the checker for its format: drat-trim for DRAT,
 lrat-trim for LRAT.
 
@@ -44,10 +44,10 @@ families run (`prototypes/no-lookahead/benchmarks/` for the Python prototypes). 
 
 | Option | Runs |
 |---|---|
-| default (`--impl c`) | the C solvers in `performant/` of the `up-fld` family (failed literal detection): failed paths (DRAT) and resolution refutation (LRAT) |
-| `--impl python` | the Python prototypes in `prototypes/`, same family |
+| default (`--impl c`) | the C solvers in `performant/` of the `up-fld` (failed literal detection) and `up-fld-hbr` (the same plus hyper binary resolution) families: in each, failed paths (DRAT) and resolution refutation (LRAT) |
+| `--impl python` | the Python prototypes in `prototypes/`, same families |
 | `--impl both` | both; the prototypes are labelled `py-<name>` |
-| `--families F ...` | the families to run: `up-fld` (default, for now), `up-fld-hbr` (the same plus hyper binary resolution), `up`, `no-up`, or `all`. `up` and `no-up` are left out by default because they are too slow at the default sizes |
+| `--families F ...` | the families to run: `up-fld` and `up-fld-hbr` (default), `up`, `no-up`, or `all`. `up` and `no-up` are left out by default because they are too slow at the default sizes |
 | `--solver NAME` | only the named loggers (repeatable). A named logger always runs, whatever its family |
 
 ## What is measured
