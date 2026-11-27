@@ -21,8 +21,10 @@
  *                                                  before it (0 without it)
  *              c hbr-clauses <n>                   clauses learned by hyper binary resolution
  *                                                  (0 without it)
- *              c hbr-used <n>                      of those, the ones the proof needs, which
- *                                                  are the only ones written (0 without it)
+ *              c hbr-used <n>                      of those, the ones the skeleton marks used
+ *                                                  (0 without it). The loggers now decide what
+ *                                                  they write themselves, and write fewer: count
+ *                                                  "c hyper binary" comments in the proof
  *     exit     10 = SAT, 20 = UNSAT
  *     PROOF    DRAT proof. Omit it to skip formatting and writing; counts are unaffected.
  */

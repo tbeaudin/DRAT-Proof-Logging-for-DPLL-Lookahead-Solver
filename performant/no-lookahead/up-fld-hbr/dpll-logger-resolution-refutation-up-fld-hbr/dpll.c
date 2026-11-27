@@ -6,8 +6,10 @@
  * hyper binary resolution: D = analyze(reason of x), which stops at failed literals' negations
  * as every analyze here does, so it's derived from clauses the checker has. From then on it's
  * a clause like the formula's. Its failed literals are closed with the others, when their node
- * is refuted. The lemmas are kept, and export_proof writes the ones the skeleton marks used
- * (lemmas->used, see proof_logger.h), in the order learned, before the proof tree.
+ * is refuted. The lemmas are kept, and export_proof writes the ones the proof needs, in the
+ * order learned, before the proof tree: those the derivation of a kept clause goes through (a
+ * conflict at a search node, the probe of a failed literal whose refutation is used, and the
+ * lemmas these need in turn; see cone()).
  *
  * A failed literal is treated as an implicit branch whose `lit` side its refutation F closed:
  *   - analyze() stops at the negation of a failed literal, as at a decision, so the clauses of
@@ -28,6 +30,9 @@
  */
 #include <stdlib.h>
 
+#include <stdint.h>
+#include <string.h>
+
 #include "analyze.h"
 #include "dpll_skeleton.h"
 #include "proof_logger.h"
@@ -38,6 +43,7 @@ typedef struct {
     Lit last;           /* that node's last decision (unused at the root) */
     Lit lit;            /* the failed literal; its negation was assigned */
     ProofNode *ref;     /* F, which refutes the node + lit and contains -lit */
+    uint32_t hbr;       /* F's hyper binary lemmas start at pending_hbr[hbr], up to the next entry's */
 } Pending;
 
 typedef struct {
@@ -59,7 +65,110 @@ typedef struct {
     size_t *lemma_end;          /* lemma -> where its literals end in lemma_lits */
     LemmaNote *lemma_note;      /* lemma -> what its comment says */
     uint32_t nlemmas, lemmas_cap;
+    /* Which lemmas the proof needs: the ones the derivation of a clause it keeps goes through
+     * (cone(), the prototype's hbr_in_cone). The skeleton's lemmas->used isn't used. */
+    uint8_t *needed;            /* lemma -> the proof needs it */
+    uint32_t needed_cap, dep_start_cap;
+    uint32_t *dep_start;        /* lemma -> its deps are deps[dep_start[l] .. dep_start[l + 1]) */
+    uint32_t *deps, ndeps, deps_cap;
+    uint32_t *clause_lemma;     /* added clause c -> its lemma, at c - nformula (the latest added there) */
+    uint32_t clause_lemma_cap;
+    uint32_t *pending_hbr;      /* the pending failed literals' lemmas, a stack like `pending` */
+    uint32_t npending_hbr, pending_hbr_cap;
+    uint32_t *in_cone;          /* literal -> cone_id while it's in the current cone */
+    uint32_t cone_id;
+    uint32_t *found, nfound, found_cap;   /* the lemmas the walk found; then a stack */
 } ResolutionRefutation;
+
+/* Room for `need` elements of `size` bytes; never NULL, so p + 0 and memcpy from it are defined. */
+static void *grow(void *p, uint32_t *cap, uint32_t need, size_t size) {
+    if (p && need <= *cap) return p;
+    while (*cap < need || *cap == 0) *cap = *cap ? 2 * *cap : 1024;
+    p = realloc(p, (size_t)*cap * size);
+    if (!p) exit(1);
+    return p;
+}
+
+static void found_push(ResolutionRefutation *self, uint32_t lemma) {
+    self->found = grow(self->found, &self->found_cap, self->nfound + 1, sizeof *self->found);
+    self->found[self->nfound++] = lemma;
+}
+
+/* Add the false literals of clause c to the cone. If c is a lemma it's found, unless it's the
+ * reason of its own x (`forced`): forwards it's the probe that learned it, which unit
+ * propagation replays below that node, so only its deps are (see hbr_in_cone in the prototype). */
+static void cone_add(ResolutionRefutation *self, const UpState *s, uint32_t c, Lit forced, bool is_reason,
+                     uint32_t *open) {
+    if (c >= s->nformula) {
+        uint32_t lemma = self->clause_lemma[c - s->nformula];
+        if (is_reason && lit_dense(forced) == self->lemma_note[lemma].x) {
+            for (uint32_t i = self->dep_start[lemma]; i < self->dep_start[lemma + 1]; i++)
+                found_push(self, self->deps[i]);
+        } else {
+            found_push(self, lemma);
+        }
+    }
+    for (uint32_t i = s->start[c]; i < s->start[c + 1]; i++) {
+        Lit l = s->lits[i];
+        if (s->val[l] == -1 && self->in_cone[l] != self->cone_id) {
+            self->in_cone[l] = self->cone_id;
+            (*open)++;
+        }
+    }
+}
+
+/* hbr_in_cone in the prototype: the lemmas the derivation from clause number `clause` goes
+ * through, walking back from trail[trail_n - 1], into self->found (appended). `clause` is a
+ * conflict (trail_n: the whole trail), or the reason of trail[trail_n]. The walk is analyze's:
+ * the reasons of the literals whose negations are in the cone, stopping at decisions and at
+ * failed literals' negations. It stops once every false literal in the cone is explained. */
+static void cone(ResolutionRefutation *self, const UpState *s, uint32_t clause, uint32_t trail_n) {
+    if (!self->nlemmas) return;   /* no lemma to find */
+    if (!self->in_cone) {
+        self->in_cone = calloc(2 * ((size_t)s->nvars + 1), sizeof *self->in_cone);
+        if (!self->in_cone) exit(1);
+    }
+    if (++self->cone_id == 0) {   /* wrapped: forget the old marks */
+        memset(self->in_cone, 0, 2 * ((size_t)s->nvars + 1) * sizeof *self->in_cone);
+        self->cone_id = 1;
+    }
+    uint32_t open = 0;   /* false literals in the cone whose trail literal hasn't been reached */
+    cone_add(self, s, clause, 0, false, &open);
+    for (uint32_t t = trail_n; open && t-- > 0;) {
+        Lit lit = s->trail[t];
+        if (self->in_cone[lit_neg(lit)] != self->cone_id) continue;
+        open--;
+        int32_t r = s->reason[lit_var(lit)];
+        if (r >= 0) cone_add(self, s, (uint32_t)r, lit, true, &open);
+    }
+}
+
+/* need() in the prototype, for the lemmas list[0 .. n): mark them and their deps, transitively.
+ * `list` may be self->found itself. */
+static void need(ResolutionRefutation *self, const uint32_t *list, uint32_t n) {
+    uint32_t base = self->nfound;
+    if (list != self->found) {
+        self->found = grow(self->found, &self->found_cap, base + n, sizeof *self->found);
+        if (n) memcpy(self->found + base, list, n * sizeof *list);
+        self->nfound = base + n;
+    }
+    while (self->nfound > (list == self->found ? 0 : base)) {
+        uint32_t lemma = self->found[--self->nfound];
+        if (self->needed[lemma]) continue;
+        self->needed[lemma] = 1;
+        uint32_t nd = self->dep_start[lemma + 1] - self->dep_start[lemma];
+        self->found = grow(self->found, &self->found_cap, self->nfound + nd, sizeof *self->found);
+        if (nd) memcpy(self->found + self->nfound, self->deps + self->dep_start[lemma], nd * sizeof *self->deps);
+        self->nfound += nd;
+    }
+}
+
+/* The cone of a conflict that the proof keeps: its lemmas are needed. */
+static void need_cone(ResolutionRefutation *self, const UpState *s, uint32_t clause) {
+    self->nfound = 0;
+    cone(self, s, clause, s->trail_n);
+    need(self, self->found, self->nfound);
+}
 
 static Analyzer *analyzer(ResolutionRefutation *self, const UpState *state) {
     if (!self->analyzer) self->analyzer = analyzer_new(state);
@@ -79,10 +188,15 @@ static ProofNode *close_node(ResolutionRefutation *self, uint32_t depth, Lit las
              * This close is F's only use: analyze stops at failed literals, and F is pending
              * only if it has -lit, so it's never a node's refutation itself. */
             if (top->ref->kind == NODE_DERIVED) top->ref->kind = NODE_UNWRITTEN;
+            /* The close's RUP check replays F's analysis: F's lemmas are needed. */
+            self->nfound = 0;
+            if (self->npending_hbr > top->hbr)
+                need(self, self->pending_hbr + top->hbr, self->npending_hbr - top->hbr);
             node = pt_note(pt_resolve(self->tree, top->ref, node, p), WHY_CLOSE, depth, p);
         } else {
             pt_discard(self->tree, top->ref);
         }
+        self->npending_hbr = top->hbr;
         self->npending--;
     }
     return node;
@@ -94,6 +208,7 @@ static void *conflict_base_case(ProofLogger *logger, const Lit *path, uint32_t p
     /* No decisions involved: the conflict clause itself is the proof leaf. */
     if (path_len == 0 && state->trail_n == 0) return pt_leaf(self->tree, NODE_INPUT, NULL, 0);
     ProofNode *node = analyze(analyzer(self, state), self->tree, state, clause, false);
+    need_cone(self, state, (uint32_t)clause);
     return pt_note(node, WHY_CONFLICT, path_len, path_len ? lit_dense(path[path_len - 1]) : 0);
 }
 
@@ -134,8 +249,18 @@ static void *failed_literal(ProofLogger *logger, const Lit *path, uint32_t path_
             self->pending = realloc(self->pending, self->cap * sizeof *self->pending);
             if (!self->pending) exit(1);
         }
+        /* F's lemmas, needed if F is closed (close_node) */
+        uint32_t begin = self->npending_hbr;
+        self->nfound = 0;
+        cone(self, state, (uint32_t)conflict, state->trail_n);
+        self->pending_hbr = grow(self->pending_hbr, &self->pending_hbr_cap, begin + self->nfound,
+                                 sizeof *self->pending_hbr);
+        if (self->nfound) memcpy(self->pending_hbr + begin, self->found, self->nfound * sizeof *self->found);
+        self->npending_hbr = begin + self->nfound;
         self->pending[self->npending++] = (Pending){
-            .depth = path_len, .last = path_len ? path[path_len - 1] : 0, .lit = lit, .ref = node};
+            .depth = path_len, .last = path_len ? path[path_len - 1] : 0, .lit = lit, .ref = node, .hbr = begin};
+    } else {
+        need_cone(self, state, (uint32_t)conflict);   /* F refutes the node itself */
     }
     return node;
 }
@@ -163,6 +288,23 @@ static uint32_t hyper_binary(ProofLogger *logger, const Lit *path, uint32_t path
         self->lemma_lits[self->nlits++] = node->lits[i];
         out[i] = lit_from_dense(node->lits[i]);
     }
+    /* Its deps: the lemmas its analysis goes through (before it's a lemma itself). */
+    uint32_t lemma = self->nlemmas;
+    self->nfound = 0;
+    cone(self, state, (uint32_t)state->reason[lit_var(x)], x_pos);
+    self->needed = grow(self->needed, &self->needed_cap, lemma + 1, sizeof *self->needed);
+    self->needed[lemma] = 0;
+    self->dep_start = grow(self->dep_start, &self->dep_start_cap, lemma + 2, sizeof *self->dep_start);
+    if (lemma == 0) self->dep_start[0] = 0;
+    self->deps = grow(self->deps, &self->deps_cap, self->ndeps + self->nfound, sizeof *self->deps);
+    if (self->nfound) memcpy(self->deps + self->ndeps, self->found, self->nfound * sizeof *self->found);
+    self->ndeps += self->nfound;
+    self->dep_start[lemma + 1] = self->ndeps;
+    /* The skeleton adds it as clause number state->nclauses (up_add_clause appends). An index is
+     * reused only after the clause there was removed, which takes it out of every cone. */
+    uint32_t c = state->nclauses - state->nformula;
+    self->clause_lemma = grow(self->clause_lemma, &self->clause_lemma_cap, c + 1, sizeof *self->clause_lemma);
+    self->clause_lemma[c] = lemma;
     self->lemma_note[self->nlemmas] = (LemmaNote){.depth = path_len, .lit = lit_dense(lit), .x = lit_dense(x)};
     self->lemma_end[self->nlemmas++] = self->nlits;
     uint32_t n = node->len;
@@ -175,19 +317,20 @@ static bool refutation_contains(ProofLogger *logger, void *refutation, Lit lit) 
     return pt_contains(refutation, lit_dense(lit));
 }
 
-/* Write the used lemmas, then close the root and write the proof tree. */
+/* Close the root (which may need more lemmas), write the lemmas the proof needs, then the proof
+ * tree. */
 static void export_proof(void *logger, void *refutation, ProofWriter *proof) {
     ResolutionRefutation *self = logger;
-    const uint8_t *used = self->logger.lemmas->used;
     pc_rr_header(proof);
+    if (refutation) refutation = close_node(self, 0, 0, refutation);
     for (size_t l = 0, begin = 0; l < self->nlemmas; begin = self->lemma_end[l++]) {
-        if (!used[l]) continue;   /* no clause of the proof was derived through it */
+        if (!self->needed[l]) continue;   /* no clause of the proof is derived through it */
         pc_rr_hyper_binary(proof, self->lemma_note[l].depth, self->lemma_note[l].lit, self->lemma_note[l].x);
         for (size_t i = begin; i < self->lemma_end[l]; i++) pw_dense(proof, self->lemma_lits[i]);
         pw_end(proof);   /* never empty: it has -lit and x */
     }
     if (!refutation) return;   /* SAT: no refutation to write */
-    pt_export(close_node(self, 0, 0, refutation), proof);
+    pt_export(refutation, proof);
 }
 
 static double skipped_resolution_rate(void *logger) {

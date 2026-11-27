@@ -81,7 +81,8 @@ they do add to a proof's size on disk, including against the benchmark's proof s
   each probe.
 - `moms` scans the clauses once per pass of `lookahead` instead of once per variable, and skips weights in a pass that
   will be repeated. The assignment doesn't change within a pass that keeps its weights, so the weights are the same.
-- Failed paths streams lemmas as they're derived, in the same order the prototype stores them.
+- Failed paths streams lemmas as they're derived, in the same order the prototype stores them, until the first failed
+  literal (or hyper binary lemma). From then on it keeps them, as whether one is needed is known only at the end.
 - When an inductive step reuses one child, the other child's subtree is recycled at once, so memory follows the live
   proof.
 

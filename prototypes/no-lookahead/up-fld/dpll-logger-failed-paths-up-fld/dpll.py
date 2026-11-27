@@ -21,8 +21,10 @@ Each logged clause is RUP, so the proof is valid DRAT:
     the second child's clause never needs to be written;
   * failed literal: if unit propagating the path and a literal l gives a conflict,
     the solver logs the negated path together with -l. Setting the path literals
-    and l reproduces the conflict, using the clauses logged so far. This clause
-    is always written, since unit propagation can't rediscover a failed literal.
+    and l reproduces the conflict, using the clauses logged so far. Unit propagation
+    can't rediscover a failed literal, so this clause is written whenever some
+    conflict's replay needs it, and only then (see failed_literals_in_cone): many
+    are found in a lookahead cascade the final conflict doesn't go through.
 The root logs the empty clause "0", which completes the proof.
 
 Command line (the interface every logger implements, see benchmark/README):
@@ -45,7 +47,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from dpll_skeleton import main
 import proof_comments
-from proof_logger import ProofLogger
+from proof_logger import FailedLit, ProofLogger, UnitProp
 
 
 def written(path):
@@ -57,12 +59,55 @@ def written(path):
     return [-d for d in path if d > 0]
 
 
+class FailedLitLemma(list):
+    """A failed literal's lemma: the negated path and -lit (the refutation the skeleton keeps as
+    the reason of -lit). It's written only if some conflict needs it (see failed_literals_in_cone):
+      deps  the failed literal lemmas its probe's conflict needs: its RUP check replays that probe
+      used  set (with every dep, transitively) once a conflict at a search node needs it
+    """
+
+    def __init__(self, clause):
+        super().__init__(clause)
+        self.deps: list["FailedLitLemma"] = []
+        self.used = False
+
+    def mark_used(self):
+        stack = [self]
+        while stack:
+            lemma = stack.pop()
+            if not lemma.used:
+                lemma.used = True
+                stack.extend(lemma.deps)
+
+
+def failed_literals_in_cone(clause, trail, reason):
+    """The failed literal lemmas the conflict on `clause` needs under the assignment.
+
+    A RUP check that replays the conflict only needs its cone: the clause and, walking back
+    along the trail, the reason of every literal whose negation is already in the cone. A
+    failed literal's negation ends the walk: the checker gets it in one step from that failed
+    literal's lemma, which must then be in the proof. Every conflict at a search node needs its
+    cone, logged or not: the lemma of a first child, or of the node above a second child, is
+    checked by replaying the second child's conflicts. A failed literal found while probing
+    needs its probe's cone only if its own lemma is needed (its deps)."""
+    lemmas = []
+    lits = set(clause)
+    for l in reversed(trail):
+        if -l in lits:
+            r = reason[l]
+            if isinstance(r, UnitProp):
+                lits.update(r.clause)
+            elif isinstance(r, FailedLit):
+                lemmas.append(r.refutation)
+    return lemmas
+
+
 class FailedPaths(ProofLogger):
     """A ProofLogger (see ../proof_logger.py) that logs the root, each failed path
     that was tried first at its parent, and each failed literal."""
 
     def __init__(self):
-        # (comment, clause written, Lemma or None) of each logged clause, in the order derived
+        # (comment, clause written, FailedLitLemma or None) of each logged clause, in the order derived
         self.lemmas = []
 
     def log(self, path, comment):
@@ -75,6 +120,8 @@ class FailedPaths(ProofLogger):
         return lemma
 
     def conflict_base_case(self, path, clause, trail, reason):
+        for lemma in failed_literals_in_cone(clause, trail, reason):
+            lemma.mark_used()
         return self.log(path, proof_comments.fp_conflict(path, clause))
 
     def conflict_inductive_case(self, path, lit, ref_pos, ref_neg):
@@ -82,8 +129,9 @@ class FailedPaths(ProofLogger):
 
     def failed_literal(self, path, lit, conflict, trail, reason):
         # Skips the filter in log: the first-child test doesn't apply to a failed literal.
-        lemma = [-l for l in path] + [-lit]
-        self.lemmas.append((proof_comments.fp_failed_literal(path, lit, conflict), written(path) + [-lit], None))
+        lemma = FailedLitLemma([-l for l in path] + [-lit])
+        lemma.deps = failed_literals_in_cone(conflict, trail, reason)
+        self.lemmas.append((proof_comments.fp_failed_literal(path, lit, conflict), written(path) + [-lit], lemma))
         return lemma
 
     def view_refutation_clause(self, refutation):
@@ -91,7 +139,9 @@ class FailedPaths(ProofLogger):
 
     def export_proof(self, refutation, proof):
         proof.write(proof_comments.FAILED_PATHS_HEADER)
-        for comment, clause, _ in self.lemmas:
+        for comment, clause, lemma in self.lemmas:
+            if lemma is not None and not lemma.used:
+                continue  # no conflict needs this failed literal
             proof.write(comment)
             proof.write(" ".join([str(lit) for lit in clause] + ["0"]) + "\n")
 

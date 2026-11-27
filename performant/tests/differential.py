@@ -228,6 +228,26 @@ def lemma_lines(proof_text):
     return [l for l in proof_text.splitlines() if l.strip() and not l.startswith("c")]
 
 
+def lemma_kinds(proof_text):
+    """Failed paths: the lemmas by the kind their comment names."""
+    kinds = Counter()
+    lines = proof_text.splitlines()
+    for comment, lemma in zip(lines, lines[1:]):
+        if not comment.startswith("c") or lemma.startswith("c"):
+            continue
+        if comment.startswith("c conflict "):
+            kinds["conflict"] += 1
+        elif comment.startswith("c both branches "):
+            kinds["branch"] += 1
+        elif comment.startswith("c failed literal "):
+            kinds["failed literal"] += 1
+        elif comment.startswith("c hyper binary resolvent "):
+            kinds["hyper binary"] += 1
+        else:
+            kinds["unknown"] += 1
+    return kinds
+
+
 def check_invariants(label, verdict, stats, proof_text):
     """The shape of the tree, and the counts against the proof file. Returns problems."""
     problems = []
@@ -245,12 +265,19 @@ def check_invariants(label, verdict, stats, proof_text):
     if verdict == "s UNSATISFIABLE":
         if nodes != 2 * inner + 1 or leaves != inner + 1:   # a full binary tree
             problems.append(f"not a full binary tree: {nodes} nodes, {inner} inner, {leaves} leaves")
-        # failed paths: one lemma per first child, plus the root, plus each failed literal,
-        # plus each hyper binary resolvent the proof needs
-        hbr = int(stats["hbr-used"])
-        if label.startswith("failed-paths") and lemmas != inner + 1 + failed + hbr:
-            problems.append(f"{lemmas} lemmas, expected {inner} inner + 1 + {failed} failed literals"
-                            f" + {hbr} used hyper binary resolvents")
+        # failed paths: one lemma per first child, plus the root, plus the failed literals and
+        # hyper binary resolvents the proof needs (at most all of them), counted by their comments
+        if label.startswith("failed-paths"):
+            kinds = lemma_kinds(proof_text)
+            nodes_logged = kinds["conflict"] + kinds["branch"]
+            if nodes_logged != inner + 1:
+                problems.append(f"{nodes_logged} node lemmas, expected {inner} inner + 1")
+            if kinds["failed literal"] > failed:
+                problems.append(f"{kinds['failed literal']} failed literal lemmas, but only {failed} found")
+            if kinds["hyper binary"] > int(stats["hbr-clauses"]):
+                problems.append(f"{kinds['hyper binary']} hyper binary lemmas, but only {stats['hbr-clauses']} learned")
+            if sum(kinds.values()) != lemmas:
+                problems.append(f"{sum(kinds.values())} lemmas by comment, but logged-lemmas {lemmas}")
     return problems
 
 
