@@ -146,6 +146,12 @@ void pc_rr_header(ProofWriter *w) {
     put_str(w, "c resolution refutation proof: each lemma is a resolvent derived from the search\n");
 }
 
+void pc_rr_lrat_header(ProofWriter *w) {
+    if (!w->file) return;
+    put_str(w, "c resolution refutation proof in LRAT: each lemma is a resolvent derived from the search,"
+               " its hints the clauses it was resolved from\n");
+}
+
 void pc_rr_empty_clause(ProofWriter *w) {
     if (!w->file) return;
     put_str(w, "c the formula contains the empty clause\n");
@@ -179,13 +185,15 @@ void pc_rr_node(ProofWriter *w, Why why, uint32_t depth, int32_t lit) {
         put_dense(w, lit);
         break;
     case WHY_CLOSE:
+    case WHY_CLOSE_LRAT:
         put_str(w, "c failed literal ");
         put_dense(w, lit);
         put_str(w, " closed");
         put_at(w, depth);
         put_str(w, ": resolve with its refutation on ");
         put_dense(w, lit > 0 ? lit : -lit);
-        put_str(w, " (not written: unit propagation rederives it)");
+        put_str(w, why == WHY_CLOSE ? " (not written: unit propagation rederives it)"
+                                    : " (not written: its hints stand in for it)");
         break;
     }
     put_str(w, "\n");

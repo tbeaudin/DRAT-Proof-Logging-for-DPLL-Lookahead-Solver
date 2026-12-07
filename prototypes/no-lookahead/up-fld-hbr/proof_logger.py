@@ -1,5 +1,6 @@
 """
-Defines the interface used by the DPLL skeleton for building DRAT proofs: the one of
+Defines the interface used by the DPLL skeleton for building proofs (DRAT, or LRAT for
+resolution refutation): the one of
 ../up-fld/proof_logger.py, plus hyper_binary for the clauses learned by hyper binary resolution.
 """
 
@@ -36,25 +37,9 @@ Reason = Optional[Union[UnitProp, FailedLit]]
 
 
 class HbrLemma(list):
-    """A clause learned by hyper binary resolution (see ProofLogger.hyper_binary).
-    An HBRLemma has the form HBRLemma{clause, deps, used}:
-        `clause` is the globally valid HBR lemma 
-        `deps` is a list of HBRLemmas that the derivation of `clause` depends on 
-        `used` tracks whether this HBRLemma may appear in the proof
-    """
-
-    def __init__(self, clause):
-        super().__init__(clause)
-        self.deps: list["HbrLemma"] = []
-        self.used = False
-
-    def mark_used(self):
-        stack = [self]
-        while stack:
-            lemma = stack.pop()
-            if not lemma.used:
-                lemma.used = True
-                stack.extend(lemma.deps)
+    """A clause learned by hyper binary resolution (see ProofLogger.hyper_binary). A list
+    subclass, so the solver can tell lemmas from the formula's clauses, and the logger can key
+    what it records about one by id()."""
 
 
 class ProofLogger(Protocol):
@@ -94,9 +79,8 @@ class ProofLogger(Protocol):
 
         Returns the clause to learn, as an HbrLemma: it contains -lit and x, and its other literals
         are false under the current assignment. The solver then propagates with it like any
-        clause of the formula (as UnitProp(lemma)). The logger keeps the HbrLemma object in the
-        order it was learned and, at export, writes it only if `lemma.used`, in that same
-        position: it is RUP with respect to the formula and the used lemmas before it."""
+        clause of the formula (as UnitProp(lemma)). The logger decides which lemmas the proof
+        needs and writes those in the order learned."""
         ...
 
     def view_refutation_clause(self, refutation):
@@ -107,7 +91,8 @@ class ProofLogger(Protocol):
         ...
 
     def export_proof(self, refutation: Optional[Any], proof: TextIO) -> None:
-        """Write a DRAT proof to `proof` from what was logged during the search.
+        """Write a proof to `proof` from what was logged during the search: DRAT for failed
+        paths, LRAT for resolution refutation.
         `refutation` is the one returned for the root, or None if SAT."""
         ...
 

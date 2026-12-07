@@ -15,9 +15,7 @@ it (through a propagation or a probe that uses it) is logged after it.
 
 Failed literal and hyper binary lemmas are written only if the proof needs them, in their
 place: if a conflict at a search node needs them (its cone, see lemmas_in_cone), or a lemma
-the proof needs does (the replay of the probe that found it). The skeleton's own marking
-(HbrLemma.used) isn't used: it marks the lemmas of every failed literal's probe, including
-failed literals no conflict needs, which aren't written.
+the proof needs does (the replay of the probe that found it).
 
 The rest is as in failed paths with failed literal detection:
 
@@ -119,9 +117,8 @@ class FailedPaths(ProofLogger):
         # (comment, clause written, the failed literal or hyper binary lemma, or None) of each
         # logged clause, in the order derived
         self.lemmas = []
-        # Which failed literals and hyper binary lemmas the proof needs, by id(lemma). The
-        # skeleton's own HbrLemma.used marks a lemma for every probe conflict through it, even of
-        # a failed literal that ends up not written; this follows only what written clauses need.
+        # Which failed literals and hyper binary lemmas the proof needs, by id(lemma): only what
+        # written clauses need.
         self.deps = {}       # id(lemma) -> the lemmas its RUP check needs (lemmas_in_cone)
         self.needed = set()  # id(lemma) of the ones the proof needs
 

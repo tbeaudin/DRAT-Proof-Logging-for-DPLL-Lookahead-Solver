@@ -9,11 +9,9 @@
  *
  * Failed literal and hyper binary lemmas ("items") are written only if the proof needs them, in
  * the place they were logged: if a conflict at a search node needs them (its cone, see cone()),
- * or an item the proof needs does (the replay of the probe that found it). The skeleton's own
- * marking (lemmas->used) isn't used: it marks the lemmas of every failed literal's probe,
- * including failed literals no conflict needs. Whether an item is needed is known only at the
- * end, so from the first item on, the logged clauses are kept in memory, as the prototype keeps
- * all of them, and export_proof writes them.
+ * or an item the proof needs does (the replay of the probe that found it). Whether an item is
+ * needed is known only at the end, so from the first item on, the logged clauses are kept in
+ * memory, as the prototype keeps all of them, and export_proof writes them.
  *
  * When a branch is found UNSAT, the solver logs the negation of the decision literals
  * on the current path, unless that branch is the second child tried at its parent.

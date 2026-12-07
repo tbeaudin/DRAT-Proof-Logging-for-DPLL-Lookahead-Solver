@@ -32,21 +32,47 @@ used at most once, so the proof is a tree. (Resolving with F wherever an analysi
 through -lit instead would make F a parent of many nodes, and the export would write F, and
 what it depends on, once per use.)
 
-Each clause written is RUP: an analysis result is derived from G by trivial resolution, with
-the failed literals' negations playing the part of decisions. A closing step resolves F with the
-node's refutation D, which is written before it; F itself isn't written. The closing step is
-still RUP: under its negation D forces lit, and F, being derived by trivial resolution, is
-RUP, so unit propagation from lit reaches F's conflict. The close is F's only use, so the proof
-never needs F, which halves what each failed literal costs it.
+The proof is written in LRAT: each clause with an ID and, as hints, the clauses unit
+propagation goes through to refute its negation (see export_proof). The formula's clauses are
+numbered 1, 2, ... in the order of the file, so the logger is told the formula before the
+search (see dpll below). The needed lemmas come next, numbered in the order learned, then the
+proof tree's clauses.
 
-Command line: see ../../up-fld/dpll-logger-resolution-refutation-up-fld/dpll.py.
+Each clause written is RUP, with these hints: an analysis result is derived from G by trivial
+resolution, with the failed literals' negations playing the part of decisions, and its hints
+are the reason clauses it was resolved with, in trail order, then the conflict clause. A
+lemma is an analysis result too, from the reason of x, with its hints recorded when it is
+learned. A reason clause may itself be a lemma learned before, and the logger marks needed
+every lemma an analysis goes through (hbr_in_cone, whose walk is analyze's), so every hint
+names a clause written before. Only the needed lemmas are written, so a lemma's ID isn't known until export: an
+analysis names it by a provisional ID, the formula's last clause ID + 1 + its number in the
+order learned (see hyper_binary), which export maps to the ID written (see lrat_id). A
+resolvent's hints are its two parents. A closing step resolves F with the node's refutation D,
+which is written before it; F itself isn't written. The closing step is still RUP: under its
+negation D forces lit, and F, being derived by trivial resolution, is RUP, so unit propagation
+from lit reaches F's conflict. Its hints are D, then F's own hints in place of F. The close is
+F's only use, so the proof never needs F, which halves what each failed literal costs it.
+
+Command line (the interface every logger implements, see benchmark/README):
+
+    python dpll.py FORMULA.cnf [PROOF.lrat]
+
+    stdout   s SATISFIABLE / s UNSATISFIABLE   (SAT competition format)
+             v <model> 0                      (SAT only)
+             c solve-time <seconds>           (solving time, excluding startup)
+             c skipped-resolution-rate <frac> (see ProofLogger.skipped_resolution_rate)
+    exit     10 = SAT, 20 = UNSAT
+    PROOF    LRAT proof, each lemma after a comment saying why it was logged (see
+             ../../proof_comments.py). Omit it to skip logging. Check it with
+             lrat-trim FORMULA.cnf PROOF.lrat.
 """
 
 import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from dpll_skeleton import main
+import dpll_skeleton
+import dpll_cli  # importable once dpll_skeleton has put its folder on the path
 from proof_logger import FailedLit, HbrLemma, ProofLogger, UnitProp
 import proof_comments
 
@@ -54,26 +80,36 @@ import proof_comments
 class ProofNode:
     """A clause with the resolution proof that derives it. `derived` is False for a clause of
     the formula (never written), True for one derived by resolution (written, after
-    `comment`, unless `written` is False: a failed literal's refutation, see close)."""
+    `comment`, unless `written` is False: a failed literal's refutation, see close).
 
-    def __init__(self, clause, parent1=None, parent2=None, derived=False):
+    `id` is the clause's LRAT ID: its number in the formula (or a lemma's provisional ID, see
+    hyper_binary) if it isn't derived, else given when it's written. `hints` are the clauses an
+    analysis result was resolved from (see analyze); a node with parents has its hints from them
+    (see lrat_hints)."""
+
+    def __init__(self, clause, parent1=None, parent2=None, derived=False, id=None, hints=()):
         self.clause = tuple(sorted(set(clause)))
         self.derived = derived
         self.parent1 = parent1
         self.parent2 = parent2
         self.comment = None  # the line written before the clause (see ../../proof_comments.py)
         self.written = True
+        self.id = id
+        self.hints = list(hints)
 
 
-def analyze(conflict, trail, reason):
+def analyze(conflict, trail, reason, clause_id):
     """Resolve the conflict clause with the reasons of propagated literals, latest first, until
     only negated decisions remain. The negation of a failed literal counts as a decision, so
     its literal stays in the clause until the node that found it closes it (see close).
 
-    Every step resolves with a clause of the formula, so the result is RUP and is the only
-    clause that needs logging.
+    Every step resolves with a clause of the formula or a lemma, so the result is RUP and is the
+    only clause that needs logging. Its LRAT hints are the reasons resolved with, in trail order
+    (under the result's negation, each forces its literal in turn), then the conflict clause,
+    which they falsify. `clause_id` gives a clause's ID.
     """
-    C = ProofNode(clause=conflict)
+    C = ProofNode(clause=conflict, id=clause_id(conflict))
+    used = []  # the reasons resolved with, latest first
     for lit in reversed(trail):
         R = reason[lit]
         if R is None or isinstance(R, FailedLit) or -lit not in C.clause:
@@ -81,17 +117,20 @@ def analyze(conflict, trail, reason):
         if not isinstance(R, UnitProp):
             raise TypeError(f"not a propagation reason: {R!r}")
         resolvent = (set(C.clause) - {-lit}) | (set(R.clause) - {lit})
+        used.append(clause_id(R.clause))
         C = ProofNode(clause=resolvent, derived=True)
+    if C.derived:
+        C.hints = used[::-1] + [clause_id(conflict)]
     return C
 
 
-def hbr_in_cone(clause, trail, reason, deps, xs):
+def hbr_in_cone(clause, trail, reason):
     """The hyper binary lemmas the derivation of a clause from the conflict on `clause` needs:
     analyze resolves with the reasons of exactly this cone (see the failed paths logger's
-    lemmas_in_cone), stopping at decisions and failed literals' negations, so a RUP check
-    replays it. A hyper binary lemma used forwards (as the reason of its own x, xs[id]) is the
-    probe that learned it, which unit propagation replays below that node, where alone the
-    solver uses it: only what that probe needed (deps[id]) is needed then."""
+    lemmas_in_cone), stopping at decisions and failed literals' negations, so these are exactly
+    the lemmas its LRAT hints name. Each must be written, even one used as the reason of its own
+    x (where a RUP check could replay the probe that learned it instead): an LRAT hint names a
+    clause by ID. What a lemma needs in turn (its deps) is added by need()."""
     found = [clause] if isinstance(clause, HbrLemma) else []
     lits = set(clause)
     for l in reversed(trail):
@@ -100,10 +139,7 @@ def hbr_in_cone(clause, trail, reason, deps, xs):
             if isinstance(r, UnitProp):
                 lits.update(r.clause)
                 if isinstance(r.clause, HbrLemma):
-                    if xs[id(r.clause)] == l:
-                        found.extend(deps[id(r.clause)])
-                    else:
-                        found.append(r.clause)
+                    found.append(r.clause)
     return found
 
 
@@ -116,12 +152,20 @@ class ResolutionRefutation(ProofLogger):
         self.skipped = 0          # of those, how many reused a child's node
         self.pending = {}         # tuple(path) -> [(lit, F)] of the node's failed literals, oldest first
         self.lemmas = []          # (comment, lemma) of each hyper binary lemma, as learned
-        # Which hyper binary lemmas the proof needs, by id(lemma): the ones the derivation of a
-        # clause it keeps goes through (hbr_in_cone). The skeleton's HbrLemma.used marks the
-        # lemmas of every failed literal's probe, even when its refutation is never used.
         self.deps = {}            # id(lemma) -> the lemmas its own derivation needs
-        self.xs = {}              # id(lemma) -> its x
         self.needed = set()
+        self.ids = {}             # id() of each formula clause -> its LRAT ID (see set_formula)
+        self.nclauses = 0
+
+    def set_formula(self, clauses):
+        """Number the formula's clauses as LRAT does: 1, 2, ... in order. The search hands the
+        logger these very clause objects (as conflicts and reasons), so they're told apart by
+        identity, which keeps repeated clauses apart too."""
+        self.ids = {id(clause): i for i, clause in enumerate(clauses, 1)}
+        self.nclauses = len(clauses)
+
+    def clause_id(self, clause):
+        return self.ids[id(clause)]
 
     def need(self, lemmas):
         stack = list(lemmas)
@@ -143,16 +187,16 @@ class ResolutionRefutation(ProofLogger):
                 F.written = False
                 self.need(F.hbr)   # the close's RUP check replays F's analysis
                 node = ProofNode(clause=resolvent, parent1=F, parent2=node, derived=True)
-                node.comment = proof_comments.rr_close(len(path), lit)
+                node.comment = proof_comments.rr_close_lrat(len(path), lit)
         return node
 
     def conflict_base_case(self, path, clause, trail, reason):
         # No decisions involved: the conflict clause itself is the proof leaf
         if all(reason[l] is None for l in trail) and not path:
-            return ProofNode(clause=clause)
-        node = analyze(clause, trail, reason)
+            return ProofNode(clause=clause, id=self.clause_id(clause))
+        node = analyze(clause, trail, reason, self.clause_id)
         node.comment = proof_comments.rr_conflict(path)
-        self.need(hbr_in_cone(clause, trail, reason, self.deps, self.xs))
+        self.need(hbr_in_cone(clause, trail, reason))
         return node
 
     def conflict_inductive_case(self, path, p, node_pos, node_neg):
@@ -176,9 +220,9 @@ class ResolutionRefutation(ProofLogger):
 
     def failed_literal(self, path, lit, conflict, trail, reason):
         # conflict_base_case(path + [lit], ...), which always analyzes: path + [lit] isn't empty
-        F = analyze(conflict, trail, reason)
+        F = analyze(conflict, trail, reason, self.clause_id)
         F.comment = proof_comments.rr_failed_literal(len(path), lit)
-        F.hbr = hbr_in_cone(conflict, trail, reason, self.deps, self.xs)
+        F.hbr = hbr_in_cone(conflict, trail, reason)
         # The skeleton assigns -lit only if F mentions it; otherwise F refutes `path` itself.
         if -lit in F.clause:
             self.pending.setdefault(tuple(path), []).append((lit, F))   # needed if it's closed
@@ -187,11 +231,18 @@ class ResolutionRefutation(ProofLogger):
         return F
 
     def hyper_binary(self, path, lit, x, trail, reason):
-        D = HbrLemma(analyze(reason[x].clause, trail, reason).clause)
-        self.deps[id(D)] = hbr_in_cone(reason[x].clause, trail, reason, self.deps, self.xs)
-        self.xs[id(D)] = x
-        self.lemmas.append((proof_comments.rr_hyper_binary(len(path), lit, x), D))
+        node = analyze(reason[x].clause, trail, reason, self.clause_id)
+        D = HbrLemma(node.clause)
+        self.ids[id(D)] = self.nclauses + 1 + len(self.lemmas)
+        hints = node.hints if node.derived else [node.id]
+        self.lemmas.append((proof_comments.rr_hyper_binary(len(path), lit, x), D, hints))
+        self.deps[id(D)] = hbr_in_cone(reason[x].clause, trail, reason)
         return D
+
+    def lrat_id(self, id):
+        """The ID written for a clause of the formula or a lemma, given its ID or provisional ID
+        (see hyper_binary): a lemma's is given when export writes it."""
+        return id if id <= self.nclauses else self.lemma_ids[id]
 
     def view_refutation_clause(self, refutation):
         if refutation is None:
@@ -201,30 +252,65 @@ class ResolutionRefutation(ProofLogger):
     def export_proof(self, proof_root, proof_file):
         """Close the root (which may need more hyper binary lemmas), write the hyper binary lemmas
         the proof needs, then write the derived clauses of the proof tree, parents first."""
-        proof_file.write(proof_comments.RESOLUTION_HEADER)
+        proof_file.write(proof_comments.RESOLUTION_LRAT_HEADER)
         if proof_root is not None:
             proof_root = self.close([], proof_root)
-        for comment, clause in self.lemmas:
+        next_id = self.nclauses + 1
+        self.lemma_ids = {}  # provisional ID of each needed lemma -> its ID
+        for comment, clause, hints in self.lemmas:
             if id(clause) in self.needed:
+                self.lemma_ids[self.clause_id(clause)] = next_id
                 proof_file.write(comment)
-                proof_file.write(" ".join(str(lit) for lit in clause) + " 0\n")
+                proof_file.write(lrat_line(next_id, clause, [self.lrat_id(h) for h in hints]))
+                next_id += 1
         if proof_root is None:  # SAT: no refutation to write
             return
 
-        # Root is an input clause (G contains the empty clause): emit the empty clause explicitly
+        # Root is an input clause (G contains the empty clause): emit the empty clause explicitly,
+        # with that clause as its hint
         if not proof_root.derived:
             proof_file.write(proof_comments.EMPTY_CLAUSE)
-            proof_file.write("0\n")
+            proof_file.write(lrat_line(next_id, (), [self.lrat_id(proof_root.id)]))
             return
 
         for node in linearize_resolution_proof_tree(proof_root):
-            # Input leaves are already in the CNF formula; DRAT only records derived steps
+            # Input leaves are already in the CNF formula or written as lemmas; LRAT only records
+            # derived steps
             if node.derived and node.written:
+                node.id = next_id
+                next_id += 1
                 proof_file.write(node.comment)
-                proof_file.write(" ".join(str(lit) for lit in node.clause) + " 0\n")
+                proof_file.write(lrat_line(node.id, node.clause, lrat_hints(node, self.lrat_id)))
 
     def skipped_resolution_rate(self):
         return self.skipped / self.inductive_calls if self.inductive_calls else 0.0
+
+
+def lrat_line(id, clause, hints):
+    return " ".join(str(x) for x in (id, *clause, 0, *hints, 0)) + "\n"
+
+
+def lrat_hints(node, lrat_id):
+    """The hints of a written node, once its parents have IDs.
+
+    An analysis result (no parents) has its own (see analyze), which name lemmas by their
+    provisional IDs: `lrat_id` maps them to the IDs written. A resolvent's negation makes one
+    parent unit on the pivot and then falsifies the other, so its hints are the parents' IDs, a
+    clause of the formula or one written before it. A failed literal's refutation F isn't
+    written (see close): in the close's hints its own hints stand in for it, after the node's
+    refutation, which forces the literal they start from."""
+    if node.parent1 is None:
+        return [lrat_id(h) for h in node.hints]
+    parents = [p for p in (node.parent1, node.parent2) if p is not None]
+    inlined = [p for p in parents if p.derived and not p.written]
+    return ([p.id for p in parents if p not in inlined]
+            + [h for p in inlined for h in lrat_hints(p, lrat_id)])
+
+
+def dpll(clauses, logger):
+    """The skeleton's search, once the logger knows the formula's clause IDs."""
+    logger.set_formula(clauses)
+    return dpll_skeleton.dpll(clauses, logger)
 
 
 def linearize_resolution_proof_tree(root_node):
@@ -243,4 +329,4 @@ def linearize_resolution_proof_tree(root_node):
 
 
 if __name__ == "__main__":
-    main(ResolutionRefutation)
+    dpll_cli.main(dpll, ResolutionRefutation)

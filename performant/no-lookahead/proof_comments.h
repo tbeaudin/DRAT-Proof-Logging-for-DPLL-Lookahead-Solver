@@ -31,10 +31,12 @@ typedef enum {
     WHY_CONFLICT,        /* conflict analysis at a node; lit: its last decision (0 at the root) */
     WHY_FAILED_LIT,      /* conflict analysis of the probe of lit */
     WHY_BRANCH,          /* both branches on lit (positive) refuted, resolved on it */
-    WHY_CLOSE            /* failed literal lit resolved away once its node was refuted */
+    WHY_CLOSE,           /* failed literal lit resolved away once its node was refuted */
+    WHY_CLOSE_LRAT       /* the same, in an LRAT proof (up-fld, up-fld-hbr) */
 } Why;
 
 void pc_rr_header(ProofWriter *w);
+void pc_rr_lrat_header(ProofWriter *w);   /* the LRAT proofs of up-fld and up-fld-hbr */
 void pc_rr_empty_clause(ProofWriter *w);
 void pc_rr_node(ProofWriter *w, Why why, uint32_t depth, int32_t lit);
 void pc_rr_hyper_binary(ProofWriter *w, uint32_t depth, int32_t lit, int32_t x);

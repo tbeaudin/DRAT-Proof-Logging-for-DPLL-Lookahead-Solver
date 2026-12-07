@@ -51,6 +51,23 @@ static inline void pw_dense(ProofWriter *w, int32_t dense) {
 
 static inline void pw_lit(ProofWriter *w, Lit l) { pw_dense(w, lit_dense(l)); }
 
+/* Append an LRAT clause ID (or the 0 ending an LRAT clause's literals), followed by a space.
+ * Not a literal: it leaves the counts alone. */
+static inline void pw_id(ProofWriter *w, uint64_t id) {
+    if (!w->file) return;
+    pw_reserve(w, 24);
+    char *out = w->buffer + w->used;
+    char digits[20];
+    int n = 0;
+    do {
+        digits[n++] = (char)('0' + id % 10);
+        id /= 10;
+    } while (id);
+    while (n) *out++ = digits[--n];
+    *out++ = ' ';
+    w->used = (size_t)(out - w->buffer);
+}
+
 /* Finish the current lemma with "0\n". */
 static inline void pw_end(ProofWriter *w) {
     w->lemmas++;

@@ -13,8 +13,9 @@ logger is still active.
     SAT side               ratio starts at sat_start x threshold, moves up
 
 Which loggers (default: the C solvers in performant/ of the up-fld and up-fld-hbr families,
-the ones with failed literal detection, without and with hyper binary resolution; the others
-are too slow for the default sizes):
+failed literal detection without and with hyper binary resolution: in each, failed paths, with a
+DRAT proof, and resolution refutation, with an LRAT proof; up and no-up are too slow for the
+default sizes):
     --impl c | python | both    C solvers (performant/), Python prototypes, or both
     --families F [F ...]        families to run: up-fld and up-fld-hbr (default), up, no-up, or all
     --solver NAME | PATH | LABEL=PATH   pick loggers explicitly (repeatable)
@@ -22,7 +23,8 @@ are too slow for the default sizes):
 Logger interface (any language). A logger is a folder containing either an
 executable named `solve` or dpll.py (run with python3):
 
-    <entry> FORMULA.cnf PROOF.drat
+    <entry> FORMULA.cnf PROOF
+    PROOF:  a DRAT or an LRAT proof; which one is read from the file (see proof_format)
     stdout: "s SATISFIABLE" + "v ... 0" lines, or "s UNSATISFIABLE"
             optional "c solve-time <seconds>" (otherwise wall time is used)
             optional "c skipped-resolution-rate <fraction>"
@@ -34,9 +36,20 @@ Output, by default in <folder holding the logger families>/benchmarks/<run>/:
 performant/no-lookahead/benchmarks/ for the C solvers, whichever families run.
 
     cnf/<id>.cnf                    every generated formula (shared)
-    proofs/<label>/<id>.drat        each logger's proof for each UNSAT formula
-    results.csv                     one row per (formula, logger)
+    results.csv                     one row per (formula, logger), with the proof's size and,
+                                    with --verify, its check (checker, verdict, check_s,
+                                    core_lemmas)
     run.json                        settings and the logger list (in order)
+    proofs/<label>/<id>.drat        with --keep-proofs: each logger's proof for each UNSAT
+                     or <id>.lrat   formula (.lrat for an LRAT proof, see proof_format)
+    trimmed-proofs/<label>/<id>.*   with --keep-trimmed: each verified proof as its checker
+                                    trimmed it
+
+Disk: a proof exists only while it's measured and checked (--verify checks it right after its
+solve, in the same worker), so a run needs room for --jobs proofs at a time, not all of them.
+Before each batch the sweep checks there's that much free space (--jobs x --max-proof-mb, twice
+that with --keep-trimmed, + 1 GB), and stops early (exit 3), keeping its results, if not. The
+proofs can be regenerated from cnf/: the solvers are deterministic.
 
 Analyse with:  python benchmark/visualize-benchmarks.py <run folder>
 
@@ -55,13 +68,17 @@ import signal
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from checkers import drat_trim_check, find_drat_trim, find_lrat_trim, lrat_trim_check  # noqa: E402
 REPO = HERE.parent
 PROTOTYPES = REPO / "prototypes"
 PERFORMANT = REPO / "performant"
@@ -76,12 +93,13 @@ DEFAULT_N = [50, 100, 150, 200, 250]
 
 # Families run by default (--families); a logger named with --solver always runs.
 FAMILIES = ["no-up", "up", "up-fld", "up-fld-hbr"]
-DEFAULT_FAMILIES = ["up-fld", "up-fld-hbr"]
+DEFAULT_FAMILIES = ["up-fld", "up-fld-hbr"]   # each: failed paths (DRAT) and resolution refutation (LRAT)
 
 RESULT_FIELDS = [
     "id", "k", "n", "m", "ratio", "distance", "side", "step", "seed",
     "solver", "status", "time_s", "wall_s", "tree_nodes", "failed_literals",
-    "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate", "note",
+    "hbr_clauses", "logged_lemmas", "proof_literals", "skipped_resolution_rate", "proof_format",
+    "checker", "verdict", "check_s", "core_lemmas", "note",
 ]
 
 
@@ -214,15 +232,33 @@ _COUNTS = {"tree-nodes": "tree_nodes", "failed-literals": "failed_literals",
 SOLVER_ENV = {**os.environ, "DPLL_STATS": "1"}  # the C solvers' extra counts
 
 
+def proof_format(path):
+    """"lrat" or "drat", from the first line that isn't a comment: an LRAT line starts with a
+    clause ID, and has two 0s if it adds a clause (after the literals, after the hints) or a "d"
+    second if it deletes, where a DRAT line has a single 0, at the end, or a "d" first. A proof
+    without such a line (only comments) counts as DRAT."""
+    with open(path) as f:
+        for line in f:
+            tokens = line.split()
+            if not tokens or tokens[0] == "c" or line.startswith("c"):
+                continue
+            lrat = (len(tokens) > 1 and tokens[1] == "d") or tokens.count("0") >= 2
+            return "lrat" if lrat else "drat"
+    return "drat"
+
+
 def proof_size(path):
-    """(lemmas, literals) in a DRAT proof, ignoring deletion and comment lines."""
+    """(lemmas, literals) in a DRAT or LRAT proof, ignoring deletion and comment lines. An LRAT
+    lemma's literals are those between its ID and the first 0, before its hints."""
+    lrat = proof_format(path) == "lrat"
     lemmas = literals = 0
     with open(path) as f:
         for line in f:
-            if line.startswith(("d", "c")) or not line.strip():
+            tokens = line.split()
+            if not tokens or line.startswith(("d", "c")) or (lrat and tokens[1] == "d"):
                 continue
             lemmas += 1
-            literals += len(line.split()) - 1
+            literals += tokens.index("0", 1) - 1 if lrat else len(tokens) - 1
     return lemmas, literals
 
 
@@ -235,16 +271,45 @@ def check_model(clauses, stdout):
     return all(any(l in true for l in c) for c in clauses)
 
 
-def run_logger(command, cnf_path, proof_path, timeout, clauses, max_proof_mb):
+@lru_cache(maxsize=None)
+def ulimit_blocks_per_mb():
+    """How many of /bin/sh's `ulimit -f` blocks make a MB: POSIX says blocks of 512 bytes, but
+    bash (macOS's /bin/sh) counts 1024. Found by writing 600 bytes under a limit of one block."""
+    with tempfile.TemporaryDirectory() as d:
+        probe = Path(d) / "probe"
+        subprocess.run(["/bin/sh", "-c", 'ulimit -f 1; printf "%0600d" 0 > "$0"', str(probe)],
+                       capture_output=True)
+        fits = probe.exists() and probe.stat().st_size == 600
+    return 1024 if fits else 2048
+
+
+def check_proof(row, cnf_path, proof_file, check):
+    """Check the proof just written (random-k-sat.py --verify), into row's checker columns.
+    `check`: the checkers' paths, the time limit, and where to keep the trimmed proof (or None)."""
+    lrat = row["proof_format"] == "lrat"
+    trimmed = check["trimmed_dir"] / proof_file.name if check["trimmed_dir"] else None
+    res = (lrat_trim_check if lrat else drat_trim_check)(
+        cnf_path, proof_file, check["lrat_trim"] if lrat else check["drat_trim"], check["timeout"],
+        trimmed)
+    row["checker"] = "lrat-trim" if lrat else "drat-trim"
+    row.update(res)
+
+
+def run_logger(command, cnf_path, proof_path, timeout, clauses, max_proof_mb, check=None,
+               keep_proof=True):
     """Solve one formula with one logger. Returns a dict of result columns.
 
     time_s is the logger's own solve time (c solve-time), wall_s the whole process
     (startup, parsing, writing the proof). A proof over max_proof_mb stops the run
     (status PROOF_LIMIT, treated like a timeout): the C solvers write fast enough to
-    fill a disk well within the timeout."""
-    # `ulimit -f` makes the kernel stop the run (SIGXFSZ) if the proof gets too big. It counts in
-    # blocks of 512 bytes here; a shell that counts in 1024 would only make the limit looser.
-    limited = ["/bin/sh", "-c", 'ulimit -f "$0"; exec "$@"', str(int(max_proof_mb * 2048))]
+    fill a disk well within the timeout.
+
+    With `check` (see check_proof), an UNSAT run's proof is checked right after the solve, in
+    the same worker, so the check never runs alongside this solve. The proof is then deleted
+    unless `keep_proof`: its size, and the check's results, are in the row."""
+    # `ulimit -f` makes the kernel stop the run (SIGXFSZ) if the proof gets too big.
+    limited = ["/bin/sh", "-c", 'ulimit -f "$0"; exec "$@"',
+               str(int(max_proof_mb * ulimit_blocks_per_mb()))]
     start = time.perf_counter()
     try:
         proc = subprocess.run(limited + command + [str(cnf_path), str(proof_path)],
@@ -284,6 +349,15 @@ def run_logger(command, cnf_path, proof_path, timeout, clauses, max_proof_mb):
         row["status"] = "UNSAT"
         if logged[0] is None:
             row["note"] = "no proof file"
+        else:
+            # Named for its format, so the analysis checks it with the right checker.
+            row["proof_format"] = proof_format(proof_path)
+            proof_file = proof_path.with_suffix("." + row["proof_format"])
+            proof_path.rename(proof_file)
+            if check:
+                check_proof(row, cnf_path, proof_file, check)
+            if not keep_proof:
+                proof_file.unlink()
     elif verdict == "s SATISFIABLE":
         row["status"] = "SAT"
         proof_path.unlink(missing_ok=True)  # failed branches only, not a refutation
@@ -385,6 +459,10 @@ def sizes_for(args):
     return out
 
 
+class LowDisk(Exception):
+    """Too little free disk for the next batch: the sweep stops, keeping what it has."""
+
+
 def sweep(args):
     if args.threshold is not None and len(args.k) > 1:
         sys.exit("--threshold only makes sense with a single -k")
@@ -404,14 +482,27 @@ def sweep(args):
     cnf_dir.mkdir(parents=True)
     for label in labels:
         (out / "proofs" / label).mkdir(parents=True)
+        if args.keep_trimmed:
+            (out / "trimmed-proofs" / label).mkdir(parents=True)
+
+    check = None
+    if args.verify:
+        drat_trim, lrat_trim = find_drat_trim(), find_lrat_trim()
+        for name, path in (("drat-trim", drat_trim), ("lrat-trim", lrat_trim)):
+            if not path or not Path(path).exists():
+                sys.exit(f"{name} not found: build it with 'make' at the repo root, or set "
+                         f"{name.upper().replace('-', '_')}=/path/to/{name}")
+        check = {"drat_trim": drat_trim, "lrat_trim": lrat_trim, "timeout": args.check_timeout}
 
     (out / "run.json").write_text(json.dumps({
         "run": run, "k": args.k, "thresholds": thresholds, "n": sizes,
-        "per_ratio": args.per_ratio, "steps": args.steps, "side": args.side,
+        "per_ratio": args.per_ratio, "budget": args.budget, "steps": args.steps, "side": args.side,
         "start_factor": args.start_factor, "sat_start": args.sat_start,
         "stop_factor": args.stop_factor, "timeout": args.timeout,
         "max_timeout_frac": args.max_timeout_frac, "max_proof_mb": args.max_proof_mb,
         "seed": args.seed, "jobs": args.jobs,
+        "verify": args.verify, "check_timeout": args.check_timeout,
+        "keep_proofs": args.keep_proofs, "keep_trimmed": args.keep_trimmed,
         "impl": args.impl,
         "solvers": [{"label": l, "path": os.path.relpath(f, REPO), "command": c[-1]}
                     for l, f, c in loggers],
@@ -426,11 +517,21 @@ def sweep(args):
     print = progress.say  # every line flushed at once, below the progress bar
     print(f"run: {out}")
     print("k (threshold): n = " + "; ".join(f"{k} ({thresholds[k]}): {sizes[k]}" for k in args.k))
-    print(f"{args.per_ratio} formulas per ratio, {args.steps} ratios per side, "
-          f"timeout {args.timeout}s")
+    per_ratio = (f"{args.per_ratio} formulas per ratio" if args.budget is None
+                 else f"as many formulas as fit in {args.budget:g} s of solving per sweep, split over its ratios")
+    print(f"{per_ratio}, {args.steps} ratios per side, timeout {args.timeout}s")
     print("loggers: " + ", ".join(f"{l} ({os.path.relpath(f, REPO)})" for l, f, _ in loggers))
+    print(("proofs checked as they're written (check timeout {:g}s)".format(args.check_timeout)
+           if args.verify else "proofs not checked")
+          + ("; proofs kept" if args.keep_proofs else "; proofs deleted once measured")
+          + ("; trimmed proofs kept" if args.keep_trimmed and args.verify else ""))
+
+    # Free space each batch needs: every run in flight (--jobs) may write a proof up to the
+    # limit, and its trimmed copy if kept; plus a margin for everything else.
+    need_mb = args.jobs * args.max_proof_mb * (2 if args.keep_trimmed else 1) + 1024
 
     disagreements = 0
+    low_disk = None
     # (k, side) -> loggers that couldn't finish even the easiest ratio at some n:
     # a larger n is only harder, so they sit out the rest of that k.
     hopeless = {}
@@ -439,106 +540,166 @@ def sweep(args):
         writer = csv.DictWriter(f, fieldnames=RESULT_FIELDS)
         writer.writeheader()
 
-        for k in args.k:
-            threshold = thresholds[k]
-            schedule = ratio_schedule(threshold, args.side, args.steps,
-                                      args.start_factor, args.sat_start, args.stop_factor)
-            rng = random.Random(f"{args.seed}:{k}")  # each k's formulas don't depend on the others
-            for n in sizes[k]:
-                for side in ("unsat", "sat"):
-                    ratios = [r for r, s in schedule if s == side]
-                    if not ratios:
-                        continue
-                    # Every seed of the sweep, drawn up front in step order, so the formulas
-                    # of later sweeps don't depend on when loggers drop out of this one.
-                    seeds = [[rng.randrange(2**31) for _ in range(args.per_ratio)] for _ in ratios]
-                    skip = hopeless.setdefault((k, side), set())
-                    active = [lg for lg in loggers if lg[0] not in skip]
-                    progress.where = f"k={k} n={n} {side}"
-                    print(f"\n== k={k}, n={n}, {side} side ==")
-                    if skip:
-                        print(f"  skipping (too hard at a smaller n): {', '.join(sorted(skip))}")
-                    if not active:
-                        progress.done += 1
-                        continue
-                    print(f"  {'ratio':>6} {'m':>5}  {'logger':<{width}}  {'SAT':>4} {'UNSAT':>5}"
-                          f" {'T/O':>4} {'ERR':>4}  {'median s':>9}  {'median nodes':>12}"
-                          f"  {'median lemmas':>13}")
+        try:
+            for k in args.k:
+                threshold = thresholds[k]
+                schedule = ratio_schedule(threshold, args.side, args.steps,
+                                          args.start_factor, args.sat_start, args.stop_factor)
+                rng = random.Random(f"{args.seed}:{k}")  # each k's formulas don't depend on the others
+                for n in sizes[k]:
+                    for side in ("unsat", "sat"):
+                        ratios = [r for r, s in schedule if s == side]
+                        if not ratios:
+                            continue
+                        # Every seed of the sweep, drawn up front in step order, so the formulas
+                        # of later sweeps don't depend on when loggers drop out of this one. With
+                        # --budget the number of formulas isn't known: one base seed per ratio, from
+                        # which formula i's seed is derived (seed_of).
+                        if args.budget is None:
+                            seeds = [[rng.randrange(2**31) for _ in range(args.per_ratio)] for _ in ratios]
+                        else:
+                            bases = [rng.randrange(2**31) for _ in ratios]
 
-                    for step, ratio in enumerate(ratios):
+                        def seed_of(step, i):
+                            if args.budget is None:
+                                return seeds[step][i]
+                            return random.Random(f"{bases[step]}:{i}").randrange(2**31)
+                        skip = hopeless.setdefault((k, side), set())
+                        active = [lg for lg in loggers if lg[0] not in skip]
+                        progress.where = f"k={k} n={n} {side}"
+                        print(f"\n== k={k}, n={n}, {side} side ==")
+                        if skip:
+                            print(f"  skipping (too hard at a smaller n): {', '.join(sorted(skip))}")
                         if not active:
-                            break
-                        m = max(1, round(ratio * n))
-                        instances = []
-                        for i in range(args.per_ratio):
-                            seed = seeds[step][i]
-                            iid = f"k{k}_n{n}_{side}{step:02d}_m{m}_{i:03d}"
-                            clauses = random_k_sat(n, m, k, random.Random(seed))
-                            write_dimacs(cnf_dir / f"{iid}.cnf", clauses, n,
-                                         f"random {k}-SAT n={n} m={m} ratio={m / n:.3f} seed={seed}")
-                            instances.append((iid, seed, clauses))
+                            progress.done += 1
+                            continue
+                        print(f"  {'ratio':>6} {'m':>5}  {'logger':<{width}}  {'SAT':>4} {'UNSAT':>5}"
+                              f" {'T/O':>4} {'ERR':>4}  {'median s':>9}  {'median nodes':>12}"
+                              f"  {'median lemmas':>13}")
 
-                        base = {"k": k, "n": n, "m": m, "ratio": f"{m / n:.4f}",
-                                "distance": f"{m / n / threshold:.4f}", "side": side, "step": step}
-                        answers = {iid: {} for iid, _, _ in instances}
-                        still_active = []
-                        for label, folder, command in active:
-                            jobs = [(iid, seed, pool.submit(
-                                        run_logger, command, cnf_dir / f"{iid}.cnf",
-                                        out / "proofs" / label / f"{iid}.drat", args.timeout, clauses,
-                                        args.max_proof_mb))
-                                    for iid, seed, clauses in instances]
-                            counts = {"SAT": 0, "UNSAT": 0, "TIMEOUT": 0, "PROOF_LIMIT": 0, "ERROR": 0}
-                            times, nodes, lemmas = [], [], []
-                            for done, (iid, seed, fut) in enumerate(jobs):
-                                progress.show(step, len(ratios), label, done, len(jobs))
-                                row = fut.result()
-                                counts[row["status"]] += 1
-                                # a run that didn't finish counts as infinitely slow, as in the analysis
-                                times.append(row["time_s"] if row["status"] in ("SAT", "UNSAT") else float("inf"))
-                                if row["status"] in ("SAT", "UNSAT"):
-                                    answers[iid][label] = row["status"]
-                                    if row.get("tree_nodes") is not None:
-                                        nodes.append(row["tree_nodes"])
-                                if row["status"] == "UNSAT" and row.get("logged_lemmas") is not None:
-                                    lemmas.append(row["logged_lemmas"])
-                                writer.writerow({**base, "id": iid, "seed": seed, "solver": label,
-                                                 **row})
-                            f.flush()
+                        sweep_started = time.monotonic()
+                        for step, ratio in enumerate(ratios):
+                            if not active:
+                                break
+                            m = max(1, round(ratio * n))
+                            # --budget is for the whole sweep: this ratio gets an equal share of what's
+                            # left, so a ratio that ran over takes it from the later ones.
+                            if args.budget is not None:
+                                left = args.budget - (time.monotonic() - sweep_started)
+                                ratio_budget = left / (len(ratios) - step)
+                            base = {"k": k, "n": n, "m": m, "ratio": f"{m / n:.4f}",
+                                    "distance": f"{m / n / threshold:.4f}", "side": side, "step": step}
+                            tally = {label: {"counts": {"SAT": 0, "UNSAT": 0, "TIMEOUT": 0, "PROOF_LIMIT": 0,
+                                                        "ERROR": 0},
+                                             "times": [], "nodes": [], "lemmas": []}
+                                     for label, _, _ in active}
+                            # The formulas at this ratio, in batches: all --per-ratio at once, or with
+                            # --budget, --jobs at a time until its share is spent (a batch started
+                            # before then runs to the end; there's always at least one).
+                            started = time.monotonic()
+                            total = 0
+                            while True:
+                                if args.budget is None:
+                                    if total >= args.per_ratio:
+                                        break
+                                    size = args.per_ratio
+                                else:
+                                    if total and time.monotonic() - started >= ratio_budget:
+                                        break
+                                    size = args.jobs
+                                free_mb = shutil.disk_usage(out).free / 2**20
+                                if free_mb < need_mb:
+                                    raise LowDisk(f"{free_mb / 1024:.1f} GB free, a batch needs "
+                                                  f"{need_mb / 1024:.1f} GB (--jobs x --max-proof-mb"
+                                                  f"{' x 2 for --keep-trimmed' if args.keep_trimmed else ''}"
+                                                  f" + 1 GB)")
+                                instances = []
+                                for i in range(total, total + size):
+                                    seed = seed_of(step, i)
+                                    iid = f"k{k}_n{n}_{side}{step:02d}_m{m}_{i:03d}"
+                                    clauses = random_k_sat(n, m, k, random.Random(seed))
+                                    write_dimacs(cnf_dir / f"{iid}.cnf", clauses, n,
+                                                 f"random {k}-SAT n={n} m={m} ratio={m / n:.3f} seed={seed}")
+                                    instances.append((iid, seed, clauses))
+                                total += size
+
+                                answers = {iid: {} for iid, _, _ in instances}
+                                for label, folder, command in active:
+                                    t = tally[label]
+                                    mine = check and {**check, "trimmed_dir": (out / "trimmed-proofs" / label
+                                                                               if args.keep_trimmed else None)}
+                                    jobs = [(iid, seed, pool.submit(
+                                                run_logger, command, cnf_dir / f"{iid}.cnf",
+                                                out / "proofs" / label / f"{iid}.drat", args.timeout, clauses,
+                                                args.max_proof_mb, mine, args.keep_proofs))
+                                            for iid, seed, clauses in instances]
+                                    for done, (iid, seed, fut) in enumerate(jobs):
+                                        progress.show(step, len(ratios), label, total - size + done, total)
+                                        row = fut.result()
+                                        t["counts"][row["status"]] += 1
+                                        # a run that didn't finish counts as infinitely slow, as in the analysis
+                                        t["times"].append(row["time_s"] if row["status"] in ("SAT", "UNSAT")
+                                                          else float("inf"))
+                                        if row["status"] in ("SAT", "UNSAT"):
+                                            answers[iid][label] = row["status"]
+                                            if row.get("tree_nodes") is not None:
+                                                t["nodes"].append(row["tree_nodes"])
+                                        if row["status"] == "UNSAT" and row.get("logged_lemmas") is not None:
+                                            t["lemmas"].append(row["logged_lemmas"])
+                                        writer.writerow({**base, "id": iid, "seed": seed, "solver": label,
+                                                         **row})
+                                    f.flush()
+
+                                # Every logger that finished must agree on SAT vs UNSAT.
+                                for iid, by_label in answers.items():
+                                    if len(set(by_label.values())) > 1:
+                                        disagreements += 1
+                                        print(f"  !! loggers disagree on {iid}: {by_label}")
+
+                            if args.budget is not None:
+                                print(f"  {m / n:6.2f} {m:5d}  {total} formulas in "
+                                      f"{time.monotonic() - started:.0f} s (share {max(0, ratio_budget):.0f} s)")
 
                             def med(xs, fmt):
                                 if not xs or statistics.median(xs) == float("inf"):
                                     return "-"
                                 return format(statistics.median(xs), fmt)
-                            print(f"  {m / n:6.2f} {m:5d}  {label:<{width}}  {counts['SAT']:4d} "
-                                  f"{counts['UNSAT']:5d} {counts['TIMEOUT'] + counts['PROOF_LIMIT']:4d} "
-                                  f"{counts['ERROR']:4d}"
-                                  f"  {med(times, '.3f'):>9}  {med(nodes, 'g'):>12}"
-                                  f"  {med(lemmas, 'g'):>13}")
+                            still_active = []
+                            for label, folder, command in active:
+                                t = tally[label]
+                                counts = t["counts"]
+                                print(f"  {m / n:6.2f} {m:5d}  {label:<{width}}  {counts['SAT']:4d} "
+                                      f"{counts['UNSAT']:5d} {counts['TIMEOUT'] + counts['PROOF_LIMIT']:4d} "
+                                      f"{counts['ERROR']:4d}"
+                                      f"  {med(t['times'], '.3f'):>9}  {med(t['nodes'], 'g'):>12}"
+                                      f"  {med(t['lemmas'], 'g'):>13}")
 
-                            hard = counts["TIMEOUT"] + counts["PROOF_LIMIT"] + counts["ERROR"]
-                            if hard / args.per_ratio > args.max_timeout_frac:
-                                if step == 0:
-                                    skip.add(label)
-                                where = f"k={k}, n >= {n}" if step == 0 else f"k={k}, n={n}"
-                                print(f"  {'':>12}  {label}: too hard ({hard}/{args.per_ratio} "
-                                      f"timed out or failed); dropping it for {where}, {side} side")
-                            else:
-                                still_active.append((label, folder, command))
-                        active = still_active
-
-                        # Every logger that finished must agree on SAT vs UNSAT.
-                        for iid, by_label in answers.items():
-                            if len(set(by_label.values())) > 1:
-                                disagreements += 1
-                                print(f"  !! loggers disagree on {iid}: {by_label}")
-                    progress.done += 1
+                                hard = counts["TIMEOUT"] + counts["PROOF_LIMIT"] + counts["ERROR"]
+                                if hard / total > args.max_timeout_frac:
+                                    if step == 0:
+                                        skip.add(label)
+                                    where = f"k={k}, n >= {n}" if step == 0 else f"k={k}, n={n}"
+                                    print(f"  {'':>12}  {label}: too hard ({hard}/{total} "
+                                          f"timed out or failed); dropping it for {where}, {side} side")
+                                else:
+                                    still_active.append((label, folder, command))
+                            active = still_active
+                        progress.done += 1
+        except LowDisk as e:
+            low_disk = str(e)
 
     progress.clear()
+    if not args.keep_proofs:   # the proofs went as they were measured
+        shutil.rmtree(out / "proofs", ignore_errors=True)
     print(f"\nresults: {out / 'results.csv'}")
     if disagreements:
         print(f"WARNING: {disagreements} formulas got different SAT/UNSAT answers")
+    if low_disk:
+        print(f"WARNING: stopped early, low on disk space: {low_disk}")
+    if disagreements:
         sys.exit(2)
+    if low_disk:
+        sys.exit(3)
 
 
 def main():
@@ -556,6 +717,11 @@ def main():
     p.add_argument("-n", type=int, nargs="+", default=DEFAULT_N,
                    help="numbers of variables, for every k")
     p.add_argument("--per-ratio", type=int, default=10, help="formulas generated at each ratio")
+    p.add_argument("--budget", type=float, default=None, metavar="SECONDS",
+                   help="instead of --per-ratio: SECONDS of solving for each (k, n, side) sweep, "
+                        "split over its ratios; each ratio keeps generating formulas (--jobs at a "
+                        "time) and solving them with every logger until its share of what's left is "
+                        "spent (the last batch runs to the end)")
     p.add_argument("--steps", type=int, default=10,
                    help="ratios per side, from far to near the threshold")
     p.add_argument("--side", choices=["unsat", "sat", "both"], default="unsat",
@@ -573,8 +739,17 @@ def main():
                    help="drop a logger once more than this fraction of its runs time out")
     p.add_argument("--max-proof-mb", type=float, default=500,
                    help="stop a run whose proof grows past this many MB (counted as a timeout)")
+    p.add_argument("--verify", action="store_true",
+                   help="check each UNSAT proof as soon as it's written (drat-trim for DRAT, "
+                        "lrat-trim for LRAT), in the same worker, and record the results")
+    p.add_argument("--check-timeout", type=float, default=60, help="seconds per proof check")
+    p.add_argument("--keep-proofs", action="store_true",
+                   help="keep the proofs (default: deleted once measured and checked)")
+    p.add_argument("--keep-trimmed", action="store_true",
+                   help="with --verify, keep each verified proof as its checker trimmed it")
     p.add_argument("--jobs", type=int, default=1,
-                   help="formulas solved in parallel (>1 is faster but adds timing noise)")
+                   help="formulas solved in parallel (>1 is faster but adds timing noise; with "
+                        "--verify, a check can then run alongside another formula's solve)")
     p.add_argument("--seed", type=int, default=0, help="master random seed")
     p.add_argument("--out", default=None,
                    help="output root (default: performant/no-lookahead/benchmarks for the C solvers)")

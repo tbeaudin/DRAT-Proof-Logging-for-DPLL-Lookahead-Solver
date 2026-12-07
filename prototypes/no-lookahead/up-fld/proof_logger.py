@@ -70,7 +70,8 @@ class ProofLogger(Protocol):
         ...
 
     def export_proof(self, refutation: Optional[Any], proof: TextIO) -> None:
-        """Write a DRAT proof to `proof` from what was logged during the search.
+        """Write a proof to `proof` from what was logged during the search: DRAT for failed
+        paths, LRAT for resolution refutation.
         `refutation` is the one returned for the root, or None if SAT."""
         ...
 

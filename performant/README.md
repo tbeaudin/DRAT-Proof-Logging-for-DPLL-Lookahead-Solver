@@ -42,7 +42,22 @@ every solver:
 | stdout, except `c solve-time`: the verdict, the model, the skipped resolution rate |
 | the exit code and the size of the search tree |
 
-It also checks every UNSAT proof with `drat-trim`, the reported counts against the proof file, and the shape of the tree.
+It also checks every UNSAT proof with `drat-trim` (`lrat-trim` for an LRAT proof), the reported counts against the
+proof file, and the shape of the tree.
+
+### LRAT
+
+The resolution refutation loggers of `up-fld` and `up-fld-hbr` write their proofs in LRAT, not DRAT: each lemma has an ID, counting up from
+the formula's last clause, and as hints the clauses it was resolved from (`pt_export_lrat` in `proof_tree.c`, and
+`analyze_lrat`, which keeps an analysis result's reasons in trail order, then the conflict clause). A failed literal's
+refutation is still not written: its hints stand in for it in the close's hints. Check a proof with
+`bin/lrat-trim FORMULA.cnf PROOF.lrat`. The other resolution loggers (`up`, `no-up`) still write DRAT.
+
+In `up-fld-hbr`, the used hyper binary resolution lemmas are written first, numbered in the order learned, each with
+the hints of the analysis that derived it, kept when it was learned. An analysis may resolve with a lemma, and the
+clause numbers of learned clauses are reused once the search leaves their node, so analyses name a lemma by its
+lemma number (`lrat_clause_id` in `analyze.h`, with `HbrLemmas.lemma_of`), and the export maps those names to the
+IDs it wrote (`LratIds`, `pt_export_lrat_ids`).
 
 The extra statistics (`c tree-nodes`, `c logged-lemmas`, ...) are only printed with `DPLL_STATS=1` in the environment,
 so by default the output has the prototype's lines and no others.
@@ -97,4 +112,4 @@ they do add to a proof's size on disk, including against the benchmark's proof s
 AddressSanitizer hangs at startup on this machine's toolchain, even on hello world, which is why guard-page malloc is used. Where
 ASan works: `make checked SANITIZE=address,undefined`.
 
-Requires `bin/drat-trim` (run `make` at the repo root) or `DRAT_TRIM=/path/to/drat-trim`.
+Requires `bin/drat-trim` and `bin/lrat-trim` (run `make` at the repo root), or `DRAT_TRIM=...` and `LRAT_TRIM=...`.

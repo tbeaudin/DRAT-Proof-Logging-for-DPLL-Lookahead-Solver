@@ -1,5 +1,5 @@
 /*
- * The interface the DPLL skeleton uses to build DRAT proofs.
+ * The interface the DPLL skeleton uses to build proofs (DRAT, or LRAT for resolution refutation).
  * See prototypes/no-lookahead/up-fld-hbr/proof_logger.py: the up-fld interface, plus
  * hyper_binary for the clauses learned by hyper binary resolution.
  *
@@ -22,12 +22,12 @@
 #include "propagate.h"
 
 /* The clauses learned by hyper binary resolution, the prototype's HbrLemma objects. They're
- * numbered from 0 in the order hyper_binary is called. The skeleton sets used[lemma] once some
- * clause the proof keeps is derived through it (see "Pruning of HBR lemmas" in the
- * prototype's dpll_skeleton.py); a logger writes only those, where it learned them. */
+ * numbered from 0 in the order hyper_binary is called. Each logger decides which of them the
+ * proof needs and writes those in the order learned. */
 typedef struct {
-    uint8_t *used;   /* lemma -> the proof needs it */
-    uint32_t n;      /* lemmas learned so far */
+    uint32_t n;          /* lemmas learned so far */
+    uint32_t *lemma_of;  /* added clause c -> its lemma, at c - nformula, for the clauses added now (UpState:
+                          * a child's are dropped when the search leaves it, and their numbers reused) */
 } HbrLemmas;
 
 typedef struct ProofLogger {
@@ -57,9 +57,7 @@ typedef struct ProofLogger {
      * recorded as a decision, and the probe is still assigned. Writes the clause to learn to
      * `out` and returns its length: it contains -lit and x, and every other literal is false
      * under the current assignment. The solver then uses it as a clause like the formula's.
-     * It's lemma number lemmas->n (see HbrLemmas): the logger keeps it in the order learned and
-     * writes it only if lemmas->used says so, in that position. `out` has room for
-     * nvars + 2 literals. */
+     * It's lemma number lemmas->n (see HbrLemmas). `out` has room for nvars + 2 literals. */
     uint32_t (*hyper_binary)(struct ProofLogger *self, const Lit *path, uint32_t path_len, Lit lit,
                              uint32_t x_pos, const UpState *state, Lit *out);
 } ProofLogger;

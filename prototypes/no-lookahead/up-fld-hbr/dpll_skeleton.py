@@ -30,20 +30,8 @@ Choices (C reproduces them exactly):
   - Learning doesn't start another lookahead pass; only a failed literal does, as before.
   - A clause learned at a node is used in that node's subtree and dropped when the search
     leaves it (it may mention the node's decisions and failed literals, which are false only
-    there). The proof keeps it if it was used (see below): a logged clause stays valid.
+    there). A clause the logger wrote stays valid.
   - MOMs scores the formula's clauses only, so the decision heuristic is the up-fld one.
-
-Pruning of HBR lemmas
----------------------------------------
-An attempt is made to only log the HBR lemmas that appear in the proof. We use the 
-following sufficient check for the "neededness" of an HBR lemma:
-
-An HBR lemma L is deemed "needed" if at least one of the following hold: 
-
-1. the conflict argument to logger.{base_case, inductive_case, failed_lit} was derived by 
-unit propagating through L 
-
-2. An HBR lemma L' was derived by unit propagating through L, and L' is "needed"
 
 Each logger's dpll.py implements the command line interface (see
 ../dpll_cli.py and benchmark/README) with
@@ -58,7 +46,7 @@ from typing import Callable
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import dpll_cli
-from proof_logger import FailedLit, HbrLemma, ProofLogger, UnitProp
+from proof_logger import FailedLit, ProofLogger, UnitProp
 
 sys.setrecursionlimit(100000)
 
@@ -114,28 +102,6 @@ def moms(clauses, trail, variable, trail_pos, trail_neg):
     return (pos + neg) * 2 ** MOMS_K + pos * neg
 
 
-def used_hbr_lemmas(clause, trail, reason):
-    """ Given a falsified `clause` under `trail`, uses `reason` to find the HBR lemmas responsible 
-    for the conflict. 
-    """
-    hbr_lemmas = [clause] if isinstance(clause, HbrLemma) else []
-    lits = set(clause)
-    for l in reversed(trail):
-        r = reason[l]
-        if -l in lits and isinstance(r, UnitProp):  # decisions and failed literals end the walk
-            lits.update(r.clause)
-            if isinstance(r.clause, HbrLemma):
-                hbr_lemmas.append(r.clause)
-    return hbr_lemmas
-
-
-def mark_hbr_lemmas_used(clause, trail, reason):
-    """ Marks as used every HBR lemma in `used_hbr_lemmas(clause, trail, reason)`
-    """
-    for lemma in used_hbr_lemmas(clause, trail, reason):
-        lemma.mark_used()
-
-
 def hyper_binary_resolution(path, lit, start, probe_trail, probe_reason, learned, logger: ProofLogger):
     """After a probe of `lit` that didn't fail, learn the hyper binary resolvents (see above).
 
@@ -154,9 +120,7 @@ def hyper_binary_resolution(path, lit, start, probe_trail, probe_reason, learned
             continue
         seen.add(key) 
         # lemma reduces to `lit` |-> `x`` under `path`
-        lemma = logger.hyper_binary(path, lit, x, probe_trail, probe_reason)
-        lemma.deps = used_hbr_lemmas(r.clause, probe_trail, probe_reason)
-        learned.append((key, lemma))
+        learned.append((key, logger.hyper_binary(path, lit, x, probe_trail, probe_reason)))
 
 
 def database(clauses, learned):
@@ -194,13 +158,11 @@ def lookahead(path, variables, trail, reason, clauses, learned, logger: ProofLog
             for lit in (variable, -variable):
                 conflict, probe_trail, probe_reason = propagate(db, trail + [lit], {**reason, lit: None})
                 if conflict is not None:
-                    mark_hbr_lemmas_used(conflict, probe_trail, probe_reason)
                     # lit failed, so -lit holds. If -lit also fails, this propagate finds the conflict.
                     refutation = logger.failed_literal(path, lit, conflict, probe_trail, probe_reason)
                     if -lit in logger.view_refutation_clause(refutation):
                         conflict, trail, reason = propagate(db, trail + [-lit], {**reason, -lit: FailedLit(refutation)})
                         if conflict is not None:
-                            mark_hbr_lemmas_used(conflict, trail, reason)
                             # the conflict was detected before choosing a decision variable, so this is 
                             # a base case conflict
                             return logger.conflict_base_case(path, conflict, trail, reason), trail, reason, None, learned
@@ -228,7 +190,6 @@ def dpll(clauses, logger: ProofLogger):
     def search(path, trail, reason, learned):
         conflict, trail, reason = propagate(database(clauses, learned), trail, reason)
         if conflict is not None:
-            mark_hbr_lemmas_used(conflict, trail, reason)
             return None, logger.conflict_base_case(path, conflict, trail, reason)
         free = [v for v in variables if v not in reason and -v not in reason]
         if not free:

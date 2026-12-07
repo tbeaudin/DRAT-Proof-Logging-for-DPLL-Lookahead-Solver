@@ -7,13 +7,6 @@
  * learns clauses, which up_add_clause appends to the clauses propagation uses; search removes a
  * child's clauses when it's done with the child (the prototype passes each child the node's list).
  *
- * Only the learned clauses the proof needs are written, as in the prototype ("Pruning of HBR
- * lemmas"): each conflict that becomes a refutation marks the lemmas in its cone
- * used (mark_hbr_lemmas_used), and each lemma records the lemmas in the cone of its x, which are marked
- * with it (HbrLemmas in proof_logger.h, the deps here). The cone walk is the prototype's
- * used_hbr_lemmas, except that it stops once every false literal in the cone is explained, where
- * the prototype goes on to the start of the trail and finds nothing more.
- *
  * After unit propagation, each node runs lookahead(): it probes both polarities of each
  * unassigned variable until no literal fails, then branches on the variable with the
  * highest MOMs weight, trying x before -x.
@@ -67,16 +60,7 @@ typedef struct {
     Lit *clause;               /* the clause hyper_binary writes */
     PairSet pairs;
     HbrLemmas lemmas;          /* logger->lemmas */
-    uint32_t lemmas_cap;
-    uint32_t *dep_start;       /* lemma -> its deps are deps[dep_start[lemma] .. dep_start[lemma + 1]) */
-    uint32_t *deps;            /* lemmas; only those not yet used when it was learned */
-    uint32_t ndeps, deps_cap;
-    uint32_t *lemma_of;        /* added clause c -> its lemma, at c - up.nformula */
-    uint32_t lemma_of_cap;
-    uint32_t *in_cone;         /* literal -> cone_id while it's in the current cone */
-    uint32_t cone_id;
-    uint32_t *found;           /* the lemmas the cone walk found; then mark_found_used's stack */
-    uint32_t nfound, found_cap;
+    uint32_t lemma_of_cap;     /* room in lemmas.lemma_of */
 } Search;
 
 /* ------------------------------------------------------------------ preselect */
@@ -157,95 +141,12 @@ static DecisionHeuristic moms_heuristic(const Formula *f) {
                                .begin_pass = moms_begin_pass, .weight = moms};
 }
 
-/* ------------------------------------------------------------------ the lemmas the proof needs */
-
 static void *grow(void *p, uint32_t *cap, uint32_t need, size_t size) {
     if (need <= *cap) return p;
     while (*cap < need) *cap = *cap ? 2 * *cap : 64;
     p = realloc(p, (size_t)*cap * size);
     if (!p) exit(1);
     return p;
-}
-
-static void push_found(Search *s, uint32_t lemma) {
-    s->found = grow(s->found, &s->found_cap, s->nfound + 1, sizeof *s->found);
-    s->found[s->nfound++] = lemma;
-}
-
-/* Clause c joins the cone: record it if it's a lemma, and count its false literals that are new
- * to the cone, each of which some earlier literal of the trail explains. */
-static void cone_add(Search *s, uint32_t c, uint32_t *open) {
-    const UpState *up = &s->up;
-    if (c >= up->nformula) push_found(s, s->lemma_of[c - up->nformula]);
-    for (uint32_t i = up->wstart[c]; i < up->wstart[c + 1]; i++) {
-        Lit l = up->wlits[i];
-        if (s->in_cone[l] != s->cone_id) {
-            s->in_cone[l] = s->cone_id;
-            if (up->val[l] == -1) (*open)++;
-        }
-    }
-}
-
-/* used_hbr_lemmas in the prototype: the lemmas among clause c and the reasons its false literals
- * depend on, walking back from trail[trail_n - 1], into s->found. c is a conflict, or the reason
- * of trail[trail_n]: its literals other than that one were all assigned before it. */
-static void used_hbr_lemmas(Search *s, uint32_t c, uint32_t trail_n) {
-    const UpState *up = &s->up;
-    if (++s->cone_id == 0) {   /* wrapped: forget the old marks */
-        memset(s->in_cone, 0, 2 * ((size_t)up->nvars + 1) * sizeof *s->in_cone);
-        s->cone_id = 1;
-    }
-    s->nfound = 0;
-    uint32_t open = 0;   /* false literals in the cone whose negation the walk hasn't reached */
-    cone_add(s, c, &open);
-    for (uint32_t t = trail_n; open && t-- > 0;) {
-        Lit l = up->trail[t];
-        if (s->in_cone[lit_neg(l)] != s->cone_id) continue;
-        open--;
-        int32_t r = up->reason[lit_var(l)];
-        if (r >= 0) cone_add(s, (uint32_t)r, &open);   /* decisions and failed literals end the walk */
-    }
-}
-
-/* HbrLemma.mark_used in the prototype, for every lemma in s->found: mark it and its deps, transitively. */
-static void mark_found_used(Search *s) {
-    while (s->nfound) {
-        uint32_t lemma = s->found[--s->nfound];
-        if (s->lemmas.used[lemma]) continue;
-        s->lemmas.used[lemma] = 1;
-        s->stats->hbr_used++;
-        for (uint32_t i = s->dep_start[lemma]; i < s->dep_start[lemma + 1]; i++) push_found(s, s->deps[i]);
-    }
-}
-
-/* mark_hbr_lemmas_used in the prototype: clause number `conflict` is falsified by the current assignment,
- * and the conflict becomes a refutation. */
-static void mark_hbr_lemmas_used(Search *s, int32_t conflict) {
-    used_hbr_lemmas(s, (uint32_t)conflict, s->up.trail_n);
-    mark_found_used(s);
-}
-
-/* A new lemma, number s->lemmas.n, whose deps are the lemmas in s->found. Returns its number. */
-static uint32_t new_lemma(Search *s) {
-    uint32_t lemma = s->lemmas.n;
-    if (lemma == s->lemmas_cap) {   /* used has lemmas_cap entries, dep_start one more */
-        s->lemmas_cap = s->lemmas_cap ? 2 * s->lemmas_cap : 64;
-        s->lemmas.used = realloc(s->lemmas.used, s->lemmas_cap * sizeof *s->lemmas.used);
-        s->dep_start = realloc(s->dep_start, ((size_t)s->lemmas_cap + 1) * sizeof *s->dep_start);
-        if (!s->lemmas.used || !s->dep_start) exit(1);
-    }
-    s->lemmas.used[lemma] = 0;
-    s->dep_start[lemma] = s->ndeps;
-    for (uint32_t i = 0; i < s->nfound; i++) {
-        uint32_t dep = s->found[i];
-        if (s->lemmas.used[dep]) continue;   /* written anyway */
-        s->deps = grow(s->deps, &s->deps_cap, s->ndeps + 1, sizeof *s->deps);
-        s->deps[s->ndeps++] = dep;
-    }
-    s->dep_start[lemma + 1] = s->ndeps;
-    s->nfound = 0;
-    s->lemmas.n = lemma + 1;
-    return lemma;
 }
 
 /* ------------------------------------------------------------------ hyper binary resolution */
@@ -324,14 +225,13 @@ static void hyper_binary_resolution(Search *s, uint32_t path_len, Lit lit, uint3
         uint64_t key = a < b ? (uint64_t)a << 32 | b : (uint64_t)b << 32 | a;
         if (pairs_contains(&s->pairs, key)) continue;
         pairs_push(&s->pairs, key);
-        used_hbr_lemmas(s, (uint32_t)r, i);   /* the new lemma's deps */
         uint32_t n = s->logger->hyper_binary(s->logger, s->path, path_len, lit, i, up, s->clause);
-        uint32_t lemma = new_lemma(s);
+        uint32_t lemma = s->lemmas.n++;
         /* Added while the probe is assigned; it's undone right after, which leaves the two
          * watched literals unassigned and every other one false. */
         uint32_t c = up_add_clause(up, s->clause, n, lit_neg(lit), x) - up->nformula;
-        s->lemma_of = grow(s->lemma_of, &s->lemma_of_cap, c + 1, sizeof *s->lemma_of);
-        s->lemma_of[c] = lemma;
+        s->lemmas.lemma_of = grow(s->lemmas.lemma_of, &s->lemma_of_cap, c + 1, sizeof *s->lemmas.lemma_of);
+        s->lemmas.lemma_of[c] = lemma;
         s->stats->hbr_clauses++;
     }
 }
@@ -376,7 +276,6 @@ static bool lookahead(Search *s, uint32_t path_len, uint32_t *x, void **refutati
                 int32_t conflict = up_propagate(up);
                 if (conflict != NO_CONFLICT) {
                     /* lit failed, so -lit holds. If -lit also fails, this propagate finds the conflict. */
-                    mark_hbr_lemmas_used(s, conflict);
                     void *ref = s->logger->failed_literal(s->logger, s->path, path_len, lit, conflict, up);
                     s->stats->failed_literals++;
                     up_undo(up, mark);
@@ -392,7 +291,6 @@ static bool lookahead(Search *s, uint32_t path_len, uint32_t *x, void **refutati
                     if (conflict != NO_CONFLICT) {
                         /* The conflict was detected before choosing a decision variable, so
                          * this is a base case conflict. */
-                        mark_hbr_lemmas_used(s, conflict);
                         *refutation = s->logger->conflict_base_case(s->logger, s->path, path_len, conflict, up);
                         return true;
                     }
@@ -436,7 +334,6 @@ static bool search(Search *s, uint32_t path_len, void **ref) {
     int32_t conflict = up_propagate(up);
     if (conflict != NO_CONFLICT) {
         s->stats->leaves++;
-        mark_hbr_lemmas_used(s, conflict);
         *ref = s->logger->conflict_base_case(s->logger, s->path, path_len, conflict, up);
         return false;
     }
@@ -475,8 +372,7 @@ static bool dpll(const Formula *f, void *logger, SearchStats *stats, bool *model
     s.trail_pos = malloc(nv * sizeof *s.trail_pos);
     s.probed = calloc(nv, sizeof *s.probed);
     s.clause = malloc((nv + 2) * sizeof *s.clause);
-    s.in_cone = calloc(2 * nv, sizeof *s.in_cone);
-    if (!s.path || !s.candidates || !s.trail_pos || !s.probed || !s.clause || !s.in_cone) exit(1);
+    if (!s.path || !s.candidates || !s.trail_pos || !s.probed || !s.clause) exit(1);
     s.logger->lemmas = &s.lemmas;
     s.heuristic = moms_heuristic(f);
     bool sat = search(&s, 0, refutation);
